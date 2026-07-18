@@ -1,0 +1,55 @@
+# Problem instances for the quantum two-stage inventory study.
+#
+# Demand is a K-state latent common-factor mixture (quiet/normal/busy/promo);
+# `rho` in [0,1] sweeps from store independence (0) to strong common-factor
+# tail dependence (1) while keeping each store's marginal pmf fixed.
+# The top demand bin is censored ("3 or more"); `tail` is the shared
+# conditional distribution of true demand within that bin.
+
+baseline:
+  n_stores: 3
+  total_stock: 6
+  demand_levels: 4        # bins 0,1,2,"3+"  -> 2 qubits per store
+  recourse_levels: 4      # z_i in 0..3      -> 2 qubits per store
+  costs:
+    h0: 0.10              # DC reserve holding, per unit (first stage)
+    h1: [0.15, 0.15, 0.15]  # store holding, per unit pushed (first stage)
+    Kd: 1.00              # fixed dispatch charge per store shipped to
+    ce: 0.20              # expedited per-unit shipping in recourse
+    p: 4.00               # shortage penalty per unit (p > ce > 0)
+    h: 0.50               # leftover holding / markdown per unit
+  demand:
+    rho: 0.5
+    latent_weights: [0.35, 0.35, 0.20, 0.10]   # quiet, normal, busy, promo
+    state_pmfs:                                # P(demand bin | latent state)
+      - [0.75, 0.20, 0.05, 0.00]               # quiet
+      - [0.45, 0.30, 0.20, 0.05]               # normal
+      - [0.20, 0.35, 0.30, 0.15]               # busy
+      - [0.05, 0.15, 0.30, 0.50]               # promo
+    tail:                                      # P(true demand | bin "3+")
+      values: [3, 4, 5, 6]
+      probs: [0.55, 0.25, 0.12, 0.08]
+
+# Debug-ladder instance (plan Sec. 3): 2 stores, binary demand, binary
+# recourse — about 8 qubits end to end, for first quantum bring-up.
+debug_small:
+  n_stores: 2
+  total_stock: 2
+  demand_levels: 2
+  recourse_levels: 2
+  costs:
+    h0: 0.10
+    h1: [0.15, 0.15]
+    Kd: 1.00
+    ce: 0.20
+    p: 4.00
+    h: 0.50
+  demand:
+    rho: 0.5
+    latent_weights: [0.6, 0.4]
+    state_pmfs:
+      - [0.8, 0.2]
+      - [0.3, 0.7]
+    tail:
+      values: [1, 2]
+      probs: [0.7, 0.3]

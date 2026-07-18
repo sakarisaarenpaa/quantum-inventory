@@ -1,0 +1,155 @@
+# quantum-inventory
+
+Two-stage **quantum stochastic optimization** for a multi-echelon inventory
+problem: the DQA + QAE algorithm of Rotello et al.,
+[*Calculating the expected value function of a two-stage stochastic
+optimization program with a quantum algorithm*](https://arxiv.org/abs/2402.15029),
+adapted from stochastic unit commitment to DC/store replenishment under
+**correlated store demand**. Everything is validated against exact classical
+enumeration; all quantum circuits are simulated classically with Qiskit Aer.
+
+## Problem
+
+Single distribution center (reserve `y0`), N stores (push `y_i`), one
+slow-moving SKU, one period, total stock `S`. Demand per store lives on bins
+`{0,1,2,"3+"}` (the top bin is censored; its cost uses `E[cost | demand >= 3]`
+under a tail distribution). Demand is correlated through a K-state latent
+market factor (quiet/normal/busy/promo) with a knob `rho` sweeping
+independence → strong tail dependence at fixed marginals. After demand `xi` is
+revealed, recourse ships `z_i` units from the reserve (`sum z_i <= y0`) with a
+fixed dispatch charge `Kd`, per-unit expediting `ce`, shortage penalty `p` and
+markdown cost `h`:
+
+```
+Q(x, xi) = min_z  sum_i [ Kd*1[z_i>0] + ce*z_i + p*(xi_i - y_i - z_i)^+ + h*(y_i + z_i - xi_i)^+ ]
+           s.t.   sum_i z_i <= y0
+```
+
+The fixed dispatch charge makes the recourse combinatorial, and demand
+correlation breaks the independence assumptions behind analytical
+(newsvendor / Clark–Scarf) methods — this is the setting where classical
+scenario-based methods suffer most.
+
+The quantum kernel estimates the expected value function
+`phi(x) = E[Q(x, xi)]` for a candidate allocation `x`; a classical outer loop
+minimizes `f(x) + phi(x)` over the feasible integer allocations of `S`.
+
+## Method
+
+- **Correlated demand state prep `V_xi`** (`quantum/state_prep.py`): a latent
+  loader plus N·K conditional loaders — **linear in the number of stores**,
+  never exponential in the joint scenario space. Statevector amplitudes match
+  the analytic joint pmf to 1e-12.
+- **Cost Hamiltonian `H_Q`** (`quantum/hamiltonian.py`): per-store diagonal
+  operators (with an exact Walsh–Hadamard Z-decomposition for gate
+  accounting); censored-tail correction lives in a single shared module
+  (`cost_tables.py`) used by both classical and quantum paths.
+- **Digitized quantum annealing** (`quantum/dqa.py`) solves the recourse: a
+  penalty variant (binary `z`, transverse-field mixer) and a
+  constraint-preserving variant (popcount-unary `z` + slack, Dicke initial
+  state, pair-normalized XY mixer that conserves feasibility exactly).
+- **Cost oracle + amplitude estimation** (`quantum/oracle.py`,
+  `estimators.py`): a validation-only exact oracle, plus a scalable linearized
+  `F_sin` oracle (per-store controlled rotations, small-angle bias corrected
+  classically); canonical QPE-QAE with exact outcome distributions, and IQAE
+  via qiskit-algorithms + Aer.
+- **Classical baselines** (`classical/exact.py`, `classical/monte_carlo.py`):
+  exact enumeration ground truth and a Monte Carlo estimator with exact
+  per-sample recourse.
+
+## Setup
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[quantum,dev]"
+pytest
+```
+
+Requires Python ≥ 3.11. The classical components need only numpy/scipy/pyyaml;
+`[quantum]` pulls qiskit + qiskit-aer + qiskit-algorithms.
+
+## Quickstart
+
+```python
+from quantum_inventory.config import load_instance
+from quantum_inventory.classical.exact import solve
+
+inst = load_instance("baseline", rho=0.5)
+sol = solve(inst.model, inst.params, inst.total_stock, inst.n_recourse, y_max=3)
+print(sol.best)   # exact optimizer x* = (y0, y) with objective breakdown
+```
+
+## Reproducing the results
+
+Each script writes its data and figures to `results/` (gitignored — everything
+regenerates from code); `experiments/make_figures.py` builds the publication
+figures in `figures/`:
+
+```bash
+python experiments/phase0_exact_surface.py    # exact o(x) surface + y0* vs rho
+python experiments/phase1_mc_error.py         # MC RMSE vs samples, ~M^-0.5
+python experiments/phase2_qae_histograms.py   # canonical QAE vs MC histograms
+python experiments/phase2_money_plot.py       # IQAE 1/M vs MC 1/sqrt(M), ~25 min
+python experiments/phase3_dqa_convergence.py  # DQA delta(T), Kd hardness, ~20 min
+python experiments/phase4_end_to_end.py       # end-to-end pipeline + argmin grid, ~30 min
+python experiments/phase4b_richardson.py      # Richardson bias removal
+python experiments/exp1_correlation_sweep.py  # pooling vs correlation (headline econ)
+python experiments/exp2_stateprep_cost.py     # V_xi gate accounting vs N, K
+python experiments/exp3_resource_extrapolation.py  # table to N=1000 stores
+```
+
+Simulation gotcha worth knowing: when idle qubits are present, qiskit's
+transpiler synthesizes a bare multi-controlled X with a relative-phase
+dirty-ancilla method. Forward probabilities look perfect, but the phases
+corrupt Grover interference (QAE silently converges to the wrong amplitude).
+The recourse writer therefore builds its MCX as X-wrap + H·MCPhase(π)·H,
+which is phase-exact; `test_writer_transpiles_phase_exactly` and
+`test_grover_rotation_law_at_baseline_scale` guard the regression.
+
+## Layout
+
+```
+config/instances.yaml         # costs, stock, mixture params, correlation knob
+src/quantum_inventory/
+  cost_tables.py              # per-store cost tables + censored-tail correction
+  demand_model.py             # latent-mixture demand: joint pmf, sampler, rho knob
+  config.py                   # YAML -> typed Instance
+  classical/exact.py          # exact phi(x), o(x), q-bounds, optimizer
+  classical/monte_carlo.py    # MC baseline with exact recourse
+  quantum/                    # state prep, H_Q, DQA, oracles, QAE, resources
+tests/                        # anchors + brute-force cross-checks
+experiments/                  # runnable experiments; deliverable figures
+```
+
+## Scope and limitations
+
+What this repo demonstrates:
+
+1. **Correctness** — the quantum estimate converges to the exact expected
+   value function computed by enumeration.
+2. **Convergence-rate separation** — O(1/M) for QAE vs O(1/√M) for Monte
+   Carlo on the same wavefunction.
+3. **Scenario-count independence** — the quantum kernel's cost depends on the
+   recourse register size and target precision, not on the number of demand
+   scenarios (4^N for N stores).
+4. **A resource estimate for the retail domain** — qubits and gate counts as
+   a function of stores, demand levels and allocation granularity.
+
+What it does **not** claim:
+
+- Any wall-clock speedup — simulation is classical and exponentially costly.
+- Advantage over classical exact enumeration at demo scale (a spreadsheet
+  beats everything at N=3; the claims are about scaling structure).
+- NISQ practicality — canonical QAE is deep, and the resource estimates above
+  are firmly in fault-tolerant territory.
+
+## Reference
+
+Rotello, Graf, Reynolds, Jones, Winkleblack, Jones —
+*Calculating the expected value function of a two-stage stochastic
+optimization program with a quantum algorithm*,
+[arXiv:2402.15029](https://arxiv.org/abs/2402.15029).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
