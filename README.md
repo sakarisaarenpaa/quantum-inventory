@@ -53,9 +53,11 @@ minimizes `f(x) + phi(x)` over the feasible integer allocations of `S`.
   `F_sin` oracle (per-store controlled rotations, small-angle bias corrected
   classically); canonical QPE-QAE with exact outcome distributions, and IQAE
   via qiskit-algorithms + Aer.
-- **Classical baselines** (`classical/exact.py`, `classical/monte_carlo.py`):
-  exact enumeration ground truth and a Monte Carlo estimator with exact
-  per-sample recourse.
+- **Classical baselines** (`classical/exact.py`, `classical/monte_carlo.py`,
+  `classical/variance_reduction.py`): exact enumeration ground truth, a Monte
+  Carlo estimator with exact per-sample recourse, and variance-reduced
+  opponents (antithetic variates, control variates, randomized quasi-Monte
+  Carlo) for an honest strongest-classical comparison.
 
 ## Setup
 
@@ -93,6 +95,7 @@ python experiments/phase2_money_plot.py       # IQAE 1/M vs MC 1/sqrt(M), ~25 mi
 python experiments/phase3_dqa_convergence.py  # DQA delta(T), Kd hardness, ~20 min
 python experiments/phase4_end_to_end.py       # end-to-end pipeline + argmin grid, ~30 min
 python experiments/phase4b_richardson.py      # Richardson bias removal
+python experiments/phase5_variance_reduction.py  # variance-reduced classical baselines vs QAE
 python experiments/exp1_correlation_sweep.py  # pooling vs correlation (headline econ)
 python experiments/exp2_stateprep_cost.py     # V_xi gate accounting vs N, K
 python experiments/exp3_resource_extrapolation.py  # table to N=1000 stores
@@ -116,10 +119,37 @@ src/quantum_inventory/
   config.py                   # YAML -> typed Instance
   classical/exact.py          # exact phi(x), o(x), q-bounds, optimizer
   classical/monte_carlo.py    # MC baseline with exact recourse
+  classical/variance_reduction.py  # antithetic, control-variate, RQMC estimators
   quantum/                    # state prep, H_Q, DQA, oracles, QAE, resources
 tests/                        # anchors + brute-force cross-checks
 experiments/                  # runnable experiments; deliverable figures
 ```
+
+## Strengthened classical baselines
+
+Plain MC is the *weakest* fair classical opponent, so Phase 5
+(`classical/variance_reduction.py`, `figures/fig8_variance_reduction`) fields
+variance-reduced estimators against QAE on the same instance at x*, with the
+same oracle-call accounting (one demand sample = one application of A):
+
+- **Antithetic variates** buy essentially nothing here (measured ~1.1× RMSE):
+  the recourse cost is convex and dominated by the rare promo state, so the
+  antithetic pair correlation is only about −0.10.
+- **Control variates** (the separable no-recourse cost, whose expectation is
+  exact from per-store marginals) cut RMSE ~2.5× but keep the M^(−1/2) rate.
+- **Randomized QMC** (scrambled Sobol over the (1+N)-dimensional uniform cube)
+  improves the *rate* itself: measured slope −0.81, statistically identical to
+  IQAE's measured −0.82, and combined with the control variate it reaches
+  lower absolute error than IQAE at equal oracle calls (0.007 vs 0.012 at
+  ~2–3k calls).
+
+The honest conclusion: on this low-dimensional integrand (1 latent + N = 3
+store coordinates), the QAE rate advantage over the *strongest* classical
+estimator disappears — QMC already delivers near-O(1/M) classically.  The
+rate-separation claim below is therefore against i.i.d. MC specifically; the
+regime where QAE's O(1/M) has no classical counterpart is high effective
+dimension (many stores / rough integrands), where QMC degrades toward
+O(1/√M) but the quantum kernel's scenario-count independence keeps its rate.
 
 ## Scope and limitations
 
@@ -127,8 +157,9 @@ What this repo demonstrates:
 
 1. **Correctness** — the quantum estimate converges to the exact expected
    value function computed by enumeration.
-2. **Convergence-rate separation** — O(1/M) for QAE vs O(1/√M) for Monte
-   Carlo on the same wavefunction.
+2. **Convergence-rate separation** — O(1/M) for QAE vs O(1/√M) for i.i.d.
+   Monte Carlo on the same wavefunction (see *Strengthened classical
+   baselines* for how far randomized QMC closes this gap classically).
 3. **Scenario-count independence** — the quantum kernel's cost depends on the
    recourse register size and target precision, not on the number of demand
    scenarios (4^N for N stores).

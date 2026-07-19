@@ -40,6 +40,30 @@ N_SEEDS = 6
 MC_SIZES = [2**k for k in range(6, 16)]
 
 
+def iqae_error_points(prob, epsilons=EPSILONS, n_seeds=N_SEEDS, shots=100) -> list[dict]:
+    """IQAE RMSE vs oracle calls, one point per epsilon target (seed-replicated)."""
+    pts = []
+    for eps in epsilons:
+        errs, queries = [], []
+        for seed in range(n_seeds):
+            t0 = time.time()
+            out = run_iqae(prob, epsilon_target=eps, shots=shots, seed=1000 + seed)
+            errs.append(out.phi_hat - prob.phi_exact)
+            queries.append(out.oracle_queries)
+            print(
+                f"  eps={eps} seed={seed}: err={errs[-1]:+.4f} "
+                f"queries={queries[-1]} ({time.time() - t0:.0f}s)"
+            )
+        pts.append(
+            {
+                "epsilon": eps,
+                "mean_queries": float(np.mean(queries)),
+                "rmse_phi": float(np.sqrt(np.mean(np.square(errs)))),
+            }
+        )
+    return pts
+
+
 def main() -> None:
     RESULTS.mkdir(exist_ok=True)
     inst = load_instance("baseline")
@@ -53,25 +77,7 @@ def main() -> None:
     )
 
     # ---- IQAE error vs oracle calls
-    iqae_pts = []
-    for eps in EPSILONS:
-        errs, queries = [], []
-        for seed in range(N_SEEDS):
-            t0 = time.time()
-            out = run_iqae(prob, epsilon_target=eps, shots=100, seed=1000 + seed)
-            errs.append(out.phi_hat - prob.phi_exact)
-            queries.append(out.oracle_queries)
-            print(
-                f"  eps={eps} seed={seed}: err={errs[-1]:+.4f} "
-                f"queries={queries[-1]} ({time.time() - t0:.0f}s)"
-            )
-        iqae_pts.append(
-            {
-                "epsilon": eps,
-                "mean_queries": float(np.mean(queries)),
-                "rmse_phi": float(np.sqrt(np.mean(np.square(errs)))),
-            }
-        )
+    iqae_pts = iqae_error_points(prob)
 
     # ---- classical MC baseline (Phase 1), same phi units
     tables = all_store_tables(x.y, inst.params, inst.model.tail, 4, inst.n_recourse)

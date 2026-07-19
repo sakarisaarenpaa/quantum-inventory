@@ -199,3 +199,28 @@ class LatentMixtureDemand:
         u = rng.random((size, self.n_stores))
         cdfs = np.cumsum(self.cond_pmfs, axis=2)             # (K, N, L)
         return (u[:, :, None] > cdfs[ks]).sum(axis=2).astype(int)
+
+    def bins_from_uniforms(self, u01: np.ndarray) -> np.ndarray:
+        """Map uniforms on [0,1)^(1+N) to joint demand bins, shape (M, N).
+
+        Column 0 selects the latent state by inverse CDF of ``weights``;
+        columns 1..N select each store's bin by inverse CDF of that state's
+        conditional pmf.  Uses the same ``>`` convention as ``sample``, so
+        i.i.d. uniforms through this map reproduce ``joint_pmf()`` exactly —
+        it is the shared measure-preserving map for the QMC and antithetic
+        estimators, which substitute structured point sets for the uniforms.
+
+        Note: inverse-CDF coupling is monotone in the *ordering* of latent
+        states, so antithetic pairing (u -> 1-u) is effective when states are
+        severity-ordered (as in the shipped configs: quiet .. promo).
+        """
+        u = np.asarray(u01, dtype=float)
+        if u.ndim != 2 or u.shape[1] != 1 + self.n_stores:
+            raise ValueError(
+                f"expected uniforms of shape (M, {1 + self.n_stores}), got {u.shape}"
+            )
+        ks = (u[:, :1] > np.cumsum(self.weights)[None, :]).sum(axis=1)
+        ks = np.minimum(ks, self.n_states - 1)               # guard u == 1.0 edge
+        cdfs = np.cumsum(self.cond_pmfs, axis=2)             # (K, N, L)
+        bins = (u[:, 1:, None] > cdfs[ks]).sum(axis=2).astype(int)
+        return np.minimum(bins, self.n_levels - 1)           # guard u == 1.0 edge

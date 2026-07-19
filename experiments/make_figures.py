@@ -397,6 +397,59 @@ def fig7_extrapolated_surface() -> None:
     save(fig, "fig7_extrapolated_surface")
 
 
+# -------------------------------------- fig 8: variance-reduced baselines
+def fig8_variance_reduction() -> None:
+    rows = read("phase5_variance_reduction.csv")
+
+    def series(name: str) -> tuple[list[float], list[float]]:
+        pts = sorted((float(r["oracle_calls"]), float(r["rmse_phi"])) for r in rows
+                     if r["series"] == name)
+        return [p[0] for p in pts], [p[1] for p in pts]
+
+    # classical MC and its variants stay in the GREEN family (linestyle/tint
+    # for variants, as in fig1); CV and RQMC are new entities -> slots 3/4,
+    # direct-labeled per the sub-3:1 relief rule.  IQAE keeps BLUE.
+    styles = {
+        "mc": (GREEN, "-", "o", 1.0, "classical MC"),
+        "antithetic": (GREEN, "--", "v", 0.5, "antithetic"),
+        "cv": (MAGENTA, "-", "^", 1.0, "control variate"),
+        "rqmc": (YELLOW, "-", "d", 1.0, "randomized QMC"),
+        "rqmc_cv": ("#a06d00", "-", "*", 1.0, "RQMC + CV"),
+        "iqae": (BLUE, "-", "s", 1.0, "IQAE"),
+    }
+    fig, ax = plt.subplots(figsize=(4.6, 3.4))
+    ends = []
+    for name, (color, ls, marker, alpha, label) in styles.items():
+        xs, ys = series(name)
+        if name == "iqae":
+            xs, ys = zip(*sorted(set(zip(xs, ys, strict=True))), strict=True)
+        ax.loglog(xs, ys, ls, marker=marker, color=color, alpha=alpha, ms=3.5)
+        ends.append([xs[-1], ys[-1], color, label])
+    mx, my = series("mc")
+    grid = np.array([min(mx), max(mx)])
+    ax.loglog(grid, my[0] * (grid / mx[0]) ** -0.5, ":", color=MUTED, lw=1.0)
+    qx, qy = series("iqae")
+    qx, qy = zip(*sorted(set(zip(qx, qy, strict=True))), strict=True)
+    amp = np.array([qx[1], max(mx)])
+    ax.loglog(amp, qy[1] * (amp / qx[1]) ** -1.0, ":", color=MUTED, lw=1.0)
+    ax.text(2.4e3, my[0] * (2.4e3 / mx[0]) ** -0.5 * 1.45, r"$\propto M^{-1/2}$",
+            color=MUTED, fontsize=8)
+    ax.text(1.15e3, qy[1] * (1.15e3 / qx[1]) ** -1.0 * 0.42, r"$\propto M^{-1}$",
+            color=MUTED, fontsize=8)
+    # end-of-line direct labels, nudged apart in log space where curves land close
+    ends.sort(key=lambda e: e[1])
+    for prev, cur in zip(ends, ends[1:], strict=False):
+        if cur[1] / prev[1] < 1.5:
+            cur[1] = prev[1] * 1.5
+    for x_end, y_end, color, label in ends:
+        ax.text(x_end * 1.25, y_end, label, color=color, fontsize=7.5, va="center")
+    ax.set_xlim(right=max(mx) * 12)
+    ax.set_xlabel("oracle calls $M$ (applications of $A$ / samples)")
+    ax.set_ylabel(r"RMSE of $\hat\phi(x^*)$")
+    ax.set_title("How far classical variance reduction\ncloses the gap to QAE")
+    save(fig, "fig8_variance_reduction")
+
+
 if __name__ == "__main__":
     FIGURES.mkdir(exist_ok=True)
     fig1_pooling_economics()
@@ -406,3 +459,4 @@ if __name__ == "__main__":
     fig5_end_to_end()
     fig6_resources()
     fig7_extrapolated_surface()
+    fig8_variance_reduction()
