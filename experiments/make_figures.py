@@ -450,6 +450,52 @@ def fig8_variance_reduction() -> None:
     save(fig, "fig8_variance_reduction")
 
 
+# ----------------------------------------------- fig 9: tail-risk estimand
+def fig9_tail_risk() -> None:
+    rows = read("phase6_tail_risk.csv")
+
+    def series(name: str, n_stores: int) -> tuple[list[float], list[float]]:
+        pts = sorted(
+            (float(r["oracle_calls"]), float(r["rmse_p"]))
+            for r in rows
+            if r["series"] == name and int(r["n_stores"]) == n_stores
+        )
+        return [p[0] for p in pts], [p[1] for p in pts]
+
+    def slope(xs, ys) -> float:
+        return float(np.polyfit(np.log(xs), np.log(ys), 1)[0])
+
+    qx, qy = series("iqae", 3)
+    fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.8), sharey=True)
+    for ax, n_stores, tag in ((axes[0], 3, "a"), (axes[1], 10, "b")):
+        mx, my = series("mc", n_stores)
+        rx, ry = series("rqmc", n_stores)
+        ax.loglog(mx, my, "o-", color=GREEN)
+        ax.loglog(rx, ry, "d-", color=YELLOW)
+        measured = n_stores == 3
+        ax.loglog(qx, qy, "s-" if measured else "s--", color=BLUE,
+                  alpha=1.0 if measured else 0.6)
+        # direct labels (sub-3:1 relief rule for YELLOW; consistent with fig8)
+        ax.text(mx[-1] * 1.3, my[-1], f"MC ({slope(mx, my):.2f})", color=GREEN,
+                fontsize=7, va="center")
+        ax.text(rx[-1] * 1.3, ry[-1] * 0.55, f"RQMC ({slope(rx, ry):.2f})",
+                color=YELLOW, fontsize=7, va="center")
+        iqae_label = (f"IQAE ({slope(qx, qy):.2f})" if measured
+                      else "IQAE expected\n($N$-independent)")
+        ax.text(qx[-1] * 1.3, qy[-1], iqae_label, color=BLUE, fontsize=7, va="center")
+        ax.set_xlim(right=max(mx) * 40)
+        ax.set_xlabel("oracle calls $M$")
+        ax.set_title(
+            "$N=3$ at $x^*$ (IQAE measured)" if measured
+            else f"$N={n_stores}$, $\\rho=0$, tight reserve"
+        )
+        panel_tag(ax, tag)
+    axes[0].set_ylabel(r"RMSE of $\hat P(Q \geq t)$")
+    fig.suptitle("Tail risk $P(Q \\geq t)$: QMC's edge collapses; "
+                 "the amplitude stays native to QAE", fontsize=9.5, color=INK)
+    save(fig, "fig9_tail_risk")
+
+
 if __name__ == "__main__":
     FIGURES.mkdir(exist_ok=True)
     fig1_pooling_economics()
@@ -460,3 +506,4 @@ if __name__ == "__main__":
     fig6_resources()
     fig7_extrapolated_surface()
     fig8_variance_reduction()
+    fig9_tail_risk()

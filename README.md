@@ -96,6 +96,7 @@ python experiments/phase3_dqa_convergence.py  # DQA delta(T), Kd hardness, ~20 m
 python experiments/phase4_end_to_end.py       # end-to-end pipeline + argmin grid, ~30 min
 python experiments/phase4b_richardson.py      # Richardson bias removal
 python experiments/phase5_variance_reduction.py  # variance-reduced classical baselines vs QAE
+python experiments/phase6_tail_risk.py        # tail-probability estimand: P(Q >= t), ~40 min
 python experiments/exp1_correlation_sweep.py  # pooling vs correlation (headline econ)
 python experiments/exp2_stateprep_cost.py     # V_xi gate accounting vs N, K
 python experiments/exp3_resource_extrapolation.py  # table to N=1000 stores
@@ -150,6 +151,27 @@ rate-separation claim below is therefore against i.i.d. MC specifically; the
 regime where QAE's O(1/M) has no classical counterpart is high effective
 dimension (many stores / rough integrands), where QMC degrades toward
 O(1/√M) but the quantum kernel's scenario-count independence keeps its rate.
+
+### Where the quantum rate survives: tail risk
+
+RQMC's win above is not about low *nominal* dimension: E[Q] is a sum of
+per-store costs, so its variance lives in first-order ANOVA terms and RQMC
+keeps slope ≈ −0.8 with >10× gains even at N = 8–12 stores with rho = 0 and a
+tight reserve.  What breaks it is changing the **estimand** to the tail
+probability P(Q ≥ t) (p ≈ 2%) — the number a risk manager needs for chance
+constraints and VaR.  The indicator concentrates all variance on a thin
+diagonal boundary (a pure high-order interaction): RQMC's gain collapses to
+1.2–1.6× with measured slope −0.55 at N = 10, and control variates /
+antithetic pairs die on indicators too.  Meanwhile the amplitude *is* that
+probability (`quantum/oracle.py:f_threshold_gate`, an indicator-angle
+F_exact; the Woerner–Egger quantum-risk-analysis setting), so the QAE chain
+runs unchanged — measured on the N = 3 tail at slope −0.87 with RMSE
+9×10⁻⁵ at ~7k oracle calls, where MC sits at 1.4×10⁻³ and RQMC at
+4×10⁻⁴ — and its query count for a target precision depends on the
+amplitude, not on N.  Phase 6 (`experiments/phase6_tail_risk.py`,
+fig9) is this comparison; the DP recourse solver
+(`classical/exact.py:recourse_cost_dp`) is what makes the N = 10 classical
+side computable at all (the z-grid enumeration is exponential in N).
 
 ## Scope and limitations
 

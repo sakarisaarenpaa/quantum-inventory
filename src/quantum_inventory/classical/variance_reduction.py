@@ -26,7 +26,7 @@ import numpy as np
 from scipy.stats import qmc
 
 from ..demand_model import LatentMixtureDemand
-from .exact import scenario_recourse
+from .exact import recourse_cost_dp, scenario_recourse
 from .monte_carlo import MCEstimate
 
 _VAR_TINY = 1e-12
@@ -143,6 +143,51 @@ def estimate_phi_rqmc(
     else:
         phi_hat = float(q.mean())
     return MCEstimate(phi_hat=phi_hat, stderr=float("nan"), n_samples=n_samples)
+
+
+def estimate_tail_mc(
+    model: LatentMixtureDemand,
+    tables: np.ndarray,
+    y0: int,
+    thresh: float,
+    n_samples: int,
+    rng: np.random.Generator,
+) -> MCEstimate:
+    """Plain MC estimate of the tail probability P(Q(x, xi) >= thresh).
+
+    Indicator-valued integrand (DP recourse per sample): the Phase-6 estimand
+    on which smooth-integrand variance reduction collapses.
+    """
+    bins = model.sample(rng, n_samples)
+    hits = recourse_cost_dp(tables, y0, bins) >= thresh
+    p_hat = float(hits.mean())
+    return MCEstimate(
+        phi_hat=p_hat,
+        stderr=float(np.sqrt(p_hat * (1.0 - p_hat) / n_samples)) if n_samples > 1 else float("inf"),
+        n_samples=n_samples,
+    )
+
+
+def estimate_tail_rqmc(
+    model: LatentMixtureDemand,
+    tables: np.ndarray,
+    y0: int,
+    thresh: float,
+    n_samples: int,
+    seed: int,
+) -> MCEstimate:
+    """Randomized-QMC estimate of P(Q >= thresh) from one scrambled Sobol set.
+
+    Same conventions as :func:`estimate_phi_rqmc` (power-of-two n_samples,
+    stderr = NaN, RMSE across scramble seeds).
+    """
+    m = int(n_samples).bit_length() - 1
+    if n_samples < 1 or 2**m != n_samples:
+        raise ValueError(f"RQMC estimator needs a power-of-two n_samples, got {n_samples}")
+    sob = qmc.Sobol(d=1 + model.n_stores, scramble=True, seed=seed)
+    bins = model.bins_from_uniforms(sob.random_base2(m))
+    hits = recourse_cost_dp(tables, y0, bins) >= thresh
+    return MCEstimate(phi_hat=float(hits.mean()), stderr=float("nan"), n_samples=n_samples)
 
 
 def error_curve(

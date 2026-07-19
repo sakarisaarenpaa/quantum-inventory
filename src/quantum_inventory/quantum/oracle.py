@@ -84,6 +84,25 @@ def f_exact_gate(
     return gate
 
 
+def f_threshold_gate(
+    tables: np.ndarray, thresh: float, n_levels: int, n_recourse: int
+) -> UCRYGate:
+    """F_thresh: flip the ancilla exactly when the total cost q(xi, z) >= thresh.
+
+    The indicator-valued special case of F_exact — qbar = 1[q >= thresh], so
+    every UCRY angle is 0 or pi and the ancilla-|1> amplitude of the prepared
+    state is the tail probability P(q >= thresh) directly (ql = 0, qu = 1;
+    a_to_phi is the identity).  This is the quantum-risk-analysis estimand:
+    the amplitude IS the probability, no cost normalization involved.  Same
+    qubit ordering as :func:`f_exact_gate`.
+    """
+    grid = total_cost_grid(tables, n_levels, n_recourse)
+    angles = np.pi * (grid >= thresh).T.reshape(-1)   # [v_z, v_xi] -> flat
+    gate = UCRYGate(list(angles))
+    gate.label = "F_thresh"
+    return gate
+
+
 # ----------------------------------------------------------------------- F_sin
 @dataclass(frozen=True)
 class SinOracle:

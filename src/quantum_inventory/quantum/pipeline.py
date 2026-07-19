@@ -151,6 +151,69 @@ def build_problem(
     )
 
 
+def build_tail_problem(
+    model: LatentMixtureDemand,
+    params: CostParams,
+    y0: int,
+    y: tuple[int, ...],
+    n_recourse: int,
+    thresh: float,
+) -> PreparedProblem:
+    """Build A and Q for the tail-risk estimand P(Q(x, xi) >= thresh).
+
+    Identical to :func:`build_problem` except the cost oracle is replaced by
+    the threshold indicator F_thresh, so the ancilla-|1> amplitude is the
+    tail probability itself: a_exact = phi_exact = P(Q >= thresh) and
+    ``a_to_phi`` is the identity (ql = 0, qu = 1).  This is the estimand on
+    which classical variance reduction collapses (Phase 6) while the QAE
+    chain is unchanged — the amplitude is native.
+    """
+    from ..classical.exact import tail_probability
+    from .oracle import f_threshold_gate
+
+    n_levels = model.n_levels
+    tables = all_store_tables(y, params, model.tail, n_levels, n_recourse)
+    p_exact = tail_probability(model, tables, y0, thresh)
+
+    dem_bits = model.n_stores * int(np.log2(n_levels))
+    rec_bits = model.n_stores * int(np.log2(n_recourse))
+    n_lat = n_latent_qubits(model)
+
+    demand = QuantumRegister(dem_bits, "xi")
+    recourse = QuantumRegister(rec_bits, "z")
+    regs = [demand, recourse]
+    if n_lat:
+        latent = QuantumRegister(n_lat, "k")
+        regs.append(latent)
+    ancilla = QuantumRegister(1, "anc")
+    regs.append(ancilla)
+    qc = QuantumCircuit(*regs, name="A_tail")
+
+    prep = v_xi(model)
+    qc.compose(prep, qubits=demand[:] + (latent[:] if n_lat else []), inplace=True)
+    writer = optimal_recourse_writer(model, tables, y0, n_recourse)
+    qc.compose(writer, qubits=demand[:] + recourse[:], inplace=True)
+    qc.append(
+        f_threshold_gate(tables, thresh, n_levels, n_recourse),
+        [ancilla[0]] + demand[:] + recourse[:],
+    )
+
+    n_sys = qc.num_qubits
+    flip = QuantumCircuit(n_sys, name="S_chi")
+    flip.z(n_sys - 1)
+    grover = grover_operator(oracle=flip, state_preparation=qc)
+
+    return PreparedProblem(
+        a_circuit=qc,
+        grover=grover,
+        ql=0.0,
+        qu=1.0,
+        a_exact=p_exact,
+        phi_exact=p_exact,
+        n_system_qubits=n_sys,
+    )
+
+
 # --------------------------------------------------------- Phase 4: full chain
 @dataclass(frozen=True)
 class SinProblem:

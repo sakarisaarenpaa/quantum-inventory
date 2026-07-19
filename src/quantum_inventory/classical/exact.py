@@ -50,6 +50,28 @@ def scenario_recourse(
     return total[np.arange(total.shape[0]), best], zgrid[best]
 
 
+def recourse_cost_dp(tables: np.ndarray, y0: int, scenario_bins: np.ndarray) -> np.ndarray:
+    """Optimal second-stage cost per scenario by knapsack DP over stores.
+
+    Same costs as :func:`scenario_recourse` (cross-checked in tests) but
+    O(N * y0 * Z) per scenario instead of O(Z**N), so it stays feasible at
+    large store counts where the z-grid enumeration explodes.  Returns cost
+    only — use :func:`scenario_recourse` when the optimal z* is needed.
+
+    ``dp[:, b]`` is the min cost of the stores processed so far using at most
+    ``b`` units of reserve; each store extends it by one bounded-knapsack step.
+    """
+    n_stores, _, n_recourse = tables.shape
+    dp = np.zeros((scenario_bins.shape[0], y0 + 1))
+    for i in range(n_stores):
+        costs_i = tables[i][scenario_bins[:, i]]              # (Nscen, Z)
+        new = np.full_like(dp, np.inf)
+        for z in range(min(n_recourse, y0 + 1)):
+            new[:, z:] = np.minimum(new[:, z:], dp[:, : y0 + 1 - z] + costs_i[:, z : z + 1])
+        dp = new
+    return dp[:, y0]
+
+
 def expected_value_function(
     model: LatentMixtureDemand, tables: np.ndarray, y0: int
 ) -> float:
@@ -57,6 +79,32 @@ def expected_value_function(
     bins, probs = model.scenarios()
     q, _ = scenario_recourse(tables, y0, bins)
     return float(probs @ q)
+
+
+def tail_probability(
+    model: LatentMixtureDemand, tables: np.ndarray, y0: int, thresh: float
+) -> float:
+    """Exact P(Q(x, xi) >= thresh) by enumeration (DP recourse per scenario)."""
+    bins, probs = model.scenarios()
+    return float(probs @ (recourse_cost_dp(tables, y0, bins) >= thresh))
+
+
+def select_tail_threshold(
+    model: LatentMixtureDemand, tables: np.ndarray, y0: int, target_p: float
+) -> tuple[float, float]:
+    """Threshold t whose exact tail probability P(Q >= t) is closest to target.
+
+    Q takes finitely many values, so p jumps between candidates; returns
+    ``(thresh, p_exact)`` for the achievable p nearest ``target_p``.
+    """
+    bins, probs = model.scenarios()
+    q = recourse_cost_dp(tables, y0, bins)
+    order = np.argsort(q)
+    q_sorted, p_sorted = q[order], probs[order]
+    suffix = np.cumsum(p_sorted[::-1])[::-1]          # suffix[i] = P(Q >= q_sorted[i])
+    firsts = np.concatenate([[0], np.flatnonzero(np.diff(q_sorted)) + 1])
+    idx = firsts[np.argmin(np.abs(suffix[firsts] - target_p))]
+    return float(q_sorted[idx]), float(suffix[idx])
 
 
 def q_bounds(model: LatentMixtureDemand, tables: np.ndarray, y0: int) -> tuple[float, float]:
