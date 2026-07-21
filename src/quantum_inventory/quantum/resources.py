@@ -28,7 +28,7 @@ isometry synthesis used for simulation convenience.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import ceil, comb, log2, pi
+from math import ceil, comb, log2, pi, sqrt
 
 
 @dataclass(frozen=True)
@@ -79,6 +79,43 @@ def grover_applications(eps_rel: float, p: ResourceParams) -> float:
     """
     c_times_phi = p.angle_budget * p.phi_per_store / p.q_store_max
     return pi / (4.0 * eps_rel * c_times_phi)
+
+
+# ---- Phase 7: noise-limited amplitude estimation --------------------------
+# Measured constants (see experiments/phase7_noise.py).  Gate-local cx
+# depolarizing at rate p2 damps the Grover oscillation exponentially at
+# lam = DEPOL_ALPHA * p2 * cx-per-A-application; CX_PER_A_UNIT_TAIL is the
+# transpiled CX(Q)/2 of the N=3 tail chain in the u/cx basis.
+CX_PER_A_UNIT_TAIL = 19385
+DEPOL_ALPHA = 0.84    # Phase-7: exact density-matrix fit at debug_small scale
+                      # (0.840-0.850 across six rates); baseline trajectory
+                      # endorsement 0.71 +- ~0.3 (15-qubit chain, 100 traj/point)
+
+
+def noise_limited_grover_power(
+    p2: float,
+    cx_per_unit: float = CX_PER_A_UNIT_TAIL,
+    alpha: float = DEPOL_ALPHA,
+    c: float = 1.0,
+) -> int:
+    """Max useful Grover power before damping spends the oscillation.
+
+    k_max = max(0, floor((c/lam - 1)/2)) with lam = alpha * p2 * cx_per_unit;
+    k_max = 0 means QAE degrades to ancilla Monte Carlo (the 1/sqrt(M) rate).
+    """
+    lam = alpha * p2 * cx_per_unit
+    if lam <= 0:
+        raise ValueError("p2, alpha and cx_per_unit must be positive")
+    return max(0, int((c / lam - 1.0) / 2.0))
+
+
+def noise_limited_amplitude_error(queries: int, k_max: int, a: float) -> float:
+    """Depth-capped Cramer-Rao floor sqrt(a(1-a) / (M (2 k_max + 1))).
+
+    Interpolates between the Monte Carlo rate (k_max = 0) and the noiseless
+    1/M regime as the depth cap grows with gate fidelity.
+    """
+    return sqrt(a * (1.0 - a) / (queries * (2.0 * k_max + 1.0)))
 
 
 @dataclass(frozen=True)

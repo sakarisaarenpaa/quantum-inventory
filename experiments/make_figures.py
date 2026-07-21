@@ -496,6 +496,146 @@ def fig9_tail_risk() -> None:
     save(fig, "fig9_tail_risk")
 
 
+# ------------------------------------------- fig 10: noise-limited frontier
+def fig10_noise_frontier() -> None:
+    rows = read("phase7_noise.csv")
+    p6 = read("phase6_tail_risk.csv")
+
+    def rget(part: str, instance: str | None = None) -> list[dict]:
+        return [
+            r for r in rows
+            if r["part"] == part and (instance is None or r["instance"] == instance)
+        ]
+
+    # exact tail amplitude of the baseline case, recomputed classically
+    from quantum_inventory.classical.exact import select_tail_threshold, solve
+    from quantum_inventory.config import load_instance
+    from quantum_inventory.cost_tables import all_store_tables
+
+    inst = load_instance("baseline")
+    x = solve(inst.model, inst.params, inst.total_stock, inst.n_recourse, y_max=3).best
+    tables = all_store_tables(x.y, inst.params, inst.model.tail, 4, inst.n_recourse)
+    _, a_exact = select_tail_threshold(inst.model, tables, x.y0, target_p=0.02)
+    theta = np.arcsin(np.sqrt(a_exact))
+
+    def damped(m: np.ndarray, lam: float, floor: float) -> np.ndarray:
+        return floor + (np.sin(m * theta) ** 2 - floor) * np.exp(-lam * m)
+
+    def blues(n: int, lo: float = 0.4) -> list:
+        return [matplotlib.colormaps["Blues"](v) for v in np.linspace(lo, 0.95, n)]
+
+    fig, axes = plt.subplots(2, 2, figsize=(7.0, 5.8))
+
+    # (a) damping validation on the baseline chain
+    ax = axes[0][0]
+    lam_rows = {(r["instance"], float(r["p2"])): r for r in rget("lambda")}
+    base_p2 = sorted({float(r["p2"]) for r in rget("damping", "baseline")})
+    mm = np.linspace(1, 51, 400)
+    ax.plot(mm, np.sin(mm * theta) ** 2, "--", color=INK, lw=1.0, label="noiseless")
+    for color, p2 in zip(blues(len(base_p2)), base_p2, strict=True):
+        pts = sorted(
+            (2 * int(r["k"]) + 1, float(r["p1"]), float(r["stderr"]))
+            for r in rget("damping", "baseline")
+            if float(r["p2"]) == p2
+        )
+        lr = lam_rows[("baseline", p2)]
+        ax.errorbar([p[0] for p in pts], [p[1] for p in pts],
+                    yerr=[p[2] for p in pts], fmt="o", color=color, ms=3.5,
+                    lw=0, elinewidth=1.0, capsize=2)
+        ax.plot(mm, damped(mm, float(lr["lam"]), float(lr["floor"])), "-",
+                color=color, lw=1.2, label=f"$p_2={p2:g}$")
+    ax.legend(fontsize=6.5, loc="lower right")
+    ax.set_xlabel("Grover depth $2k+1$ (applications of $A$)")
+    ax.set_ylabel(r"$P(\mathrm{ancilla}=1)$")
+    ax.set_title("Damped oscillation, 15-qubit chain\n(trajectories + fitted law)")
+    panel_tag(ax, "a")
+
+    # (b) lam linear in p2 at both scales
+    ax = axes[0][1]
+    for instance, color, marker in (("debug_small", GREEN, "o"), ("baseline", BLUE, "s")):
+        rs = sorted(rget("lambda", instance), key=lambda r: float(r["p2"]))
+        p2s = np.array([float(r["p2"]) for r in rs])
+        lams = np.array([float(r["lam"]) for r in rs])
+        alphas = np.array([float(r["alpha"]) for r in rs])
+        unit = lams[0] / (alphas[0] * p2s[0])
+        alpha_bar = float(np.mean(alphas))
+        xx = np.geomspace(p2s.min() / 1.5, p2s.max() * 1.5, 50)
+        ax.loglog(xx, alpha_bar * xx * unit, "-", color=color, lw=1.0, alpha=0.6)
+        ax.loglog(p2s, lams, marker, color=color, lw=0)
+        ax.text(p2s[0], lams[0] * 2.6,
+                f"{instance}\n$\\alpha$={alpha_bar:.2f}, {unit:.0f} cx/$A$",
+                color=color, fontsize=6.5)
+    ax.set_xlabel("2-qubit depolarizing rate $p_2$")
+    ax.set_ylabel(r"damping $\lambda$ per application of $A$")
+    ax.set_title(r"$\lambda = \alpha\, p_2\, \mathrm{CX}_A$ at both scales")
+    panel_tag(ax, "b")
+
+    # (c) RMSE vs queries: depth-capped MLAE under noise vs measured classical
+    ax = axes[1][0]
+    for name, color, lbl in (("mc", GREEN, "MC"), ("rqmc", YELLOW, "RQMC")):
+        pts = sorted(
+            (float(r["oracle_calls"]), float(r["rmse_p"]))
+            for r in p6 if r["series"] == name and int(r["n_stores"]) == 3
+        )
+        ax.loglog([p[0] for p in pts], [p[1] for p in pts], "-", color=color,
+                  lw=1.2, alpha=0.9)
+        ax.text(pts[-1][0] * 1.25, pts[-1][1], lbl, color=color, fontsize=6.5,
+                va="center")
+    nl = sorted((float(r["queries"]), float(r["rmse_a"]))
+                for r in rget("rmse", "noiseless"))
+    ax.loglog([p[0] for p in nl], [p[1] for p in nl], "--", color=INK, lw=1.2)
+    ax.text(nl[-1][0] * 1.25, nl[-1][1], "noiseless\nMLAE", color=INK,
+            fontsize=6.5, va="center")
+    sweep_p2 = sorted({float(r["p2"]) for r in rget("rmse", "baseline")})
+    for color, p2 in zip(blues(len(sweep_p2), lo=0.35), sweep_p2, strict=True):
+        pts = sorted(
+            (float(r["queries"]), float(r["rmse_a"]))
+            for r in rget("rmse", "baseline") if float(r["p2"]) == p2
+        )
+        ax.loglog([p[0] for p in pts], [p[1] for p in pts], "-", color=color, lw=1.1)
+        if p2 in (sweep_p2[len(sweep_p2) // 2], sweep_p2[-1]):
+            ax.text(pts[-1][0] * 1.25, pts[-1][1], f"$p_2={p2:g}$", color=color,
+                    fontsize=6.5, va="center")
+    for r in rget("endorse", "baseline"):
+        ax.loglog(float(r["queries"]), float(r["rmse_a"]), "*", color=MAGENTA,
+                  ms=10, zorder=5)
+        ax.text(float(r["queries"]) * 1.25, float(r["rmse_a"]),
+                "simulator\nendorsement", color=MAGENTA, fontsize=6.5, va="center")
+    ax.set_xlim(right=max(p[0] for p in nl) * 30)
+    ax.set_xlabel("oracle calls $M$ (applications of $A$)")
+    ax.set_ylabel(r"RMSE of $\hat P(Q \geq t)$")
+    ax.set_title("Depth-capped MLAE: noise bends\nthe $1/M$ rate back to $1/\\sqrt{M}$")
+    panel_tag(ax, "c")
+
+    # (d) the frontier: achievable RMSE at the Phase-6 budget vs p2
+    ax = axes[1][1]
+    fr = sorted((float(r["p2"]), float(r["rmse_a"]))
+                for r in rget("frontier", "baseline"))
+    ax.loglog([p[0] for p in fr], [p[1] for p in fr], "s-", color=BLUE)
+    star = rget("frontier", "p2_star")[0]
+    anchor3, p2_star = float(star["rmse_a"]), float(star["p2"])
+    anchor10 = float(rget("frontier", "n10-anchor")[0]["rmse_a"])
+    ax.axhline(anchor3, color=YELLOW, lw=1.2)
+    ax.text(fr[0][0], anchor3 * 1.15, "RQMC, $N=3$", color=YELLOW, fontsize=6.5)
+    ax.axhline(anchor10, color=MUTED, ls=":", lw=1.0)
+    ax.text(fr[0][0], anchor10 * 1.15, "RQMC, $N=10$", color=MUTED, fontsize=6.5)
+    ax.axvline(p2_star, color=INK, ls="--", lw=1.0)
+    ax.text(p2_star * 1.3, ax.get_ylim()[0] * 1.6,
+            f"$p_2^* = {p2_star:.1e}$", color=INK, fontsize=7)
+    ax.axvline(1e-3, color=MAGENTA, ls=":", lw=1.2)
+    ax.text(1e-3 * 0.7, ax.get_ylim()[1] * 0.5, "today's\nhardware",
+            color=MAGENTA, fontsize=6.5, ha="right")
+    ax.set_xlim(right=2.5e-3)
+    ax.set_xlabel("2-qubit depolarizing rate $p_2$")
+    ax.set_ylabel("RMSE at $M = 32{,}768$")
+    ax.set_title("The fidelity frontier for the\ntail-risk advantage")
+    panel_tag(ax, "d")
+
+    fig.suptitle("Noise-limited QAE: where the Phase-6 tail advantage survives",
+                 fontsize=9.5, color=INK)
+    save(fig, "fig10_noise_frontier")
+
+
 if __name__ == "__main__":
     FIGURES.mkdir(exist_ok=True)
     fig1_pooling_economics()
@@ -507,3 +647,4 @@ if __name__ == "__main__":
     fig7_extrapolated_surface()
     fig8_variance_reduction()
     fig9_tail_risk()
+    fig10_noise_frontier()

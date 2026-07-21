@@ -97,6 +97,7 @@ python experiments/phase4_end_to_end.py       # end-to-end pipeline + argmin gri
 python experiments/phase4b_richardson.py      # Richardson bias removal
 python experiments/phase5_variance_reduction.py  # variance-reduced classical baselines vs QAE
 python experiments/phase6_tail_risk.py        # tail-probability estimand: P(Q >= t), ~40 min
+python experiments/phase7_noise.py            # noise-limited QAE: fidelity frontier, ~3 h
 python experiments/exp1_correlation_sweep.py  # pooling vs correlation (headline econ)
 python experiments/exp2_stateprep_cost.py     # V_xi gate accounting vs N, K
 python experiments/exp3_resource_extrapolation.py  # table to N=1000 stores
@@ -121,7 +122,7 @@ src/quantum_inventory/
   classical/exact.py          # exact phi(x), o(x), q-bounds, optimizer
   classical/monte_carlo.py    # MC baseline with exact recourse
   classical/variance_reduction.py  # antithetic, control-variate, RQMC estimators
-  quantum/                    # state prep, H_Q, DQA, oracles, QAE, resources
+  quantum/                    # state prep, H_Q, DQA, oracles, QAE, noise, MLAE, resources
 tests/                        # anchors + brute-force cross-checks
 experiments/                  # runnable experiments; deliverable figures
 ```
@@ -173,6 +174,42 @@ fig9) is this comparison; the DP recourse solver
 (`classical/exact.py:recourse_cost_dp`) is what makes the N = 10 classical
 side computable at all (the z-grid enumeration is exponential in N).
 
+### What that advantage costs in gate fidelity
+
+Phase 7 (`experiments/phase7_noise.py`, fig10) prices the tail-risk
+advantage in hardware terms.  Two-qubit depolarizing noise at rate p₂ damps
+the Grover oscillation as p(k) = b + (sin²((2k+1)θ) − b)·e^(−λ(2k+1)) with
+λ = α·p₂·CX_A — fitted **exactly** (density matrix, α = 0.84 across six
+noise rates at debug_small scale) and endorsed by noise trajectories on the
+15-qubit baseline chain (α ≈ 0.7 ± 0.3; the transpiled chain costs CX_A ≈
+19,385 per application of A).  Damping caps the useful Grover power at
+k_max ≈ 1/(2λ), which bends the QAE rate from 1/M back to 1/√M; a
+depth-capped MLAE (`quantum/mlae.py`, with the damping calibrated into its
+likelihood) rides that cap.  The measured frontier: noisy QAE still beats
+the Phase-6 RQMC anchor at M = 32,768 only below **p₂\* ≈ 2.4×10⁻⁷** —
+roughly 4,000× beyond today's ~10⁻³ hardware, which turns the "fault-
+tolerant territory" caveat below into a number.
+
+Two implementation notes that cost real debugging time, both guarded by
+tests in `tests/test_noise.py`:
+
+- **Aer's measured counts are not seed-faithful for noisy circuits at ≥14
+  qubits** — gate fusion collapses the sampling, so independent seeds
+  return byte-identical counts.  Calibration and estimator therefore both
+  sample from per-trajectory saved probabilities
+  (`noise.py:trajectory_probabilities`).
+- **The damping law is an *effective* model, so it must be calibrated over
+  the depths the estimator actually samples.**  A fit spanning the full
+  k-sweep buys accuracy at high k — where the oscillation is dead and
+  carries no information — at the cost of the low-k range a depth-capped
+  MLAE uses: at p₂ = 1e-5 the global fit overpredicts the ancilla
+  probability by +0.02…+0.08 for k ≤ 4, biasing the estimate low by ~6×10⁻³
+  at an amplitude of 0.013.  `fit_damping(..., k_max=...)` restricts the
+  fit and cuts the worst residual there from 0.076 to 0.011.  This bounds
+  what the calibrated model is *for*: it predicts k_max and the convergence
+  rate (which is what the frontier above rests on) far more accurately than
+  it predicts a point estimate at small amplitude.
+
 ## Scope and limitations
 
 What this repo demonstrates:
@@ -194,7 +231,9 @@ What it does **not** claim:
 - Advantage over classical exact enumeration at demo scale (a spreadsheet
   beats everything at N=3; the claims are about scaling structure).
 - NISQ practicality — canonical QAE is deep, and the resource estimates above
-  are firmly in fault-tolerant territory.
+  are firmly in fault-tolerant territory; Phase 7 quantifies this as a
+  2-qubit error-rate threshold p₂* ≈ 2.4×10⁻⁷ for the tail-risk advantage
+  at demo scale (`quantum/resources.py:noise_limited_grover_power`).
 
 ## Reference
 

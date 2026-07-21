@@ -5,6 +5,11 @@ to N = 50..1000 stores using the model in ``quantum.resources`` (measured
 gate constants + Phase-3 annealing anchor + Phase-4 oracle calibration).
 Reference point for context: ~7.5k logical qubits / T-depth 4.6e7 estimated
 for the analogous derivative-pricing QAE application (paper ref [51]).
+Phase 7 adds the noise-side bound: the max useful Grover power before error
+correction is ~1/(2 * DEPOL_ALPHA * p2 * cx_per_A), so at p2 = 1e-3 these
+depths cap QAE at k_max = 0 — the Monte Carlo rate — putting every row of
+this table firmly in fault-tolerant territory (see resources.py,
+noise_limited_grover_power).
 
 Writes results/exp3_resources.csv and prints the table.
 """

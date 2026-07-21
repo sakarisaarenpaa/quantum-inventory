@@ -8,6 +8,8 @@ from quantum_inventory.quantum.resources import (
     ResourceParams,
     estimate,
     grover_applications,
+    noise_limited_amplitude_error,
+    noise_limited_grover_power,
     qubit_count,
     recourse_register_size,
 )
@@ -50,3 +52,18 @@ def test_totals_scale_sensibly():
     assert e100.cx_total_worst > e100.cx_total_poly  # exponential regime dominates
     # ring mixer strictly cheaper per layer than the full SWAP network
     assert estimate(100, mixer="ring").cx_per_layer < e100.cx_per_layer
+
+
+def test_noise_limited_power_and_error():
+    """Phase-7 noise cap: monotone in p2, MC rate recovered at k_max = 0."""
+    powers = [noise_limited_grover_power(p2) for p2 in (1e-7, 1e-6, 1e-5, 1e-4)]
+    assert powers == sorted(powers, reverse=True)
+    assert powers[-1] == 0                     # current-hardware regime: pure MC
+    assert noise_limited_grover_power(1e-7) > 100
+    a, m = 0.013, 32_768
+    assert noise_limited_amplitude_error(m, 0, a) == pytest.approx(
+        (a * (1 - a) / m) ** 0.5
+    )
+    assert noise_limited_amplitude_error(m, 50, a) < noise_limited_amplitude_error(
+        m, 5, a
+    )
