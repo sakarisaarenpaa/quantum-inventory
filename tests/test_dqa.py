@@ -179,3 +179,8 @@ def test_penalty_variant_suppresses_infeasible_mass():
     res = run_dqa(inst.model, inst.params, 1, (1, 0), inst.n_recourse,
                   n_layers=96, variant="penalty")
     assert res.feasible_prob > 0.9
+
+
+def test_layout_rejects_unknown_variant():
+    with pytest.raises(ValueError, match="unknown variant"):
+        DQALayout(variant="XY", n_stores=2, n_levels=2, n_recourse=2, y0=1, n_latent=1)

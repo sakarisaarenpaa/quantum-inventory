@@ -53,6 +53,10 @@ class DQALayout:
     y0: int
     n_latent: int
 
+    def __post_init__(self) -> None:
+        if self.variant not in ("penalty", "xy"):
+            raise ValueError(f"unknown variant {self.variant!r}")
+
     @property
     def dem_bits(self) -> int:
         return self.n_stores * int(np.log2(self.n_levels))
@@ -322,8 +326,6 @@ def run_dqa(
     cost_strength: float = DEFAULT_COST_STRENGTH,
 ) -> DQAResult:
     """Anneal, then measure delta and per-scenario quality via statevector."""
-    if variant not in ("penalty", "xy"):
-        raise ValueError(f"unknown variant {variant!r}")
     tables = all_store_tables(y, params, model.tail, model.n_levels, n_recourse)
     ql, qu = q_bounds(model, tables, y0)
     if lam is None:

@@ -205,3 +205,18 @@ def test_query_accounting():
     prob = tail_case()
     out = run_mlae(prob, k_max=2, shots=10, seed=3)
     assert out.oracle_queries == 10 * (1 + 3 + 5)   # schedule [0, 1, 2]
+
+
+def test_basis_cache_releases_dead_problems():
+    """basis_pair must not keep every PreparedProblem alive for the session."""
+    import gc
+
+    from quantum_inventory.quantum import noise
+
+    prob = tail_case()
+    noise.basis_pair(prob)
+    key = id(prob)
+    assert key in noise._basis_cache
+    del prob
+    gc.collect()
+    assert key not in noise._basis_cache

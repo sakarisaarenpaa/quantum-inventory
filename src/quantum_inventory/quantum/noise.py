@@ -19,6 +19,7 @@ while muddying the lam ~ alpha * p2 * CX interpretation.
 
 from __future__ import annotations
 
+import weakref
 from dataclasses import dataclass
 
 import numpy as np
@@ -42,17 +43,20 @@ def cx_depolarizing_model(p2: float) -> NoiseModel:
     return noise
 
 
-# One basis-transpiled (A, Q) pair per PreparedProblem: transpiling the
-# baseline Q takes seconds, and every k in a level sweep reuses it.
-_basis_cache: dict[int, tuple[PreparedProblem, QuantumCircuit, QuantumCircuit]] = {}
+# One basis-transpiled (A, Q) pair per live PreparedProblem: transpiling the
+# baseline Q takes seconds, and every k in a level sweep reuses it.  Entries
+# are dropped when their problem is garbage-collected (PreparedProblem holds
+# ndarrays/circuits, so it is unhashable and cannot key a WeakKeyDictionary).
+_basis_cache: dict[int, tuple[QuantumCircuit, QuantumCircuit]] = {}
 
 
 def basis_pair(problem: PreparedProblem) -> tuple[QuantumCircuit, QuantumCircuit]:
-    entry = _basis_cache.get(id(problem))
-    if entry is None or entry[0] is not problem:
-        entry = (problem, to_basis(problem.a_circuit), to_basis(problem.grover))
-        _basis_cache[id(problem)] = entry
-    return entry[1], entry[2]
+    """(A, Q) transpiled to the u/cx basis, cached for the problem's lifetime."""
+    key = id(problem)
+    if key not in _basis_cache:
+        _basis_cache[key] = (to_basis(problem.a_circuit), to_basis(problem.grover))
+        weakref.finalize(problem, _basis_cache.pop, key, None)
+    return _basis_cache[key]
 
 
 def grover_power_circuit(

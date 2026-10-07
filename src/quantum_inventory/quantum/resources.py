@@ -92,6 +92,17 @@ DEPOL_ALPHA = 0.84    # Phase-7: exact density-matrix fit at debug_small scale
                       # endorsement 0.71 +- ~0.3 (15-qubit chain, 100 traj/point)
 
 
+def max_grover_power(lam: float, c: float = 1.0) -> int:
+    """Largest useful power under damping lam: total damping <= c per circuit.
+
+    k_max = max(0, floor((c / lam - 1) / 2)); beyond it the oscillation
+    amplitude e^{-lam(2k+1)} is spent and extra depth buys ~nothing.
+    """
+    if lam <= 0:
+        raise ValueError("lam must be positive; pass an explicit k_max when noiseless")
+    return max(0, int((c / lam - 1.0) / 2.0))
+
+
 def noise_limited_grover_power(
     p2: float,
     cx_per_unit: float = CX_PER_A_UNIT_TAIL,
@@ -100,13 +111,13 @@ def noise_limited_grover_power(
 ) -> int:
     """Max useful Grover power before damping spends the oscillation.
 
-    k_max = max(0, floor((c/lam - 1)/2)) with lam = alpha * p2 * cx_per_unit;
-    k_max = 0 means QAE degrades to ancilla Monte Carlo (the 1/sqrt(M) rate).
+    :func:`max_grover_power` at lam = alpha * p2 * cx_per_unit; k_max = 0
+    means QAE degrades to ancilla Monte Carlo (the 1/sqrt(M) rate).
     """
     lam = alpha * p2 * cx_per_unit
     if lam <= 0:
         raise ValueError("p2, alpha and cx_per_unit must be positive")
-    return max(0, int((c / lam - 1.0) / 2.0))
+    return max_grover_power(lam, c)
 
 
 def noise_limited_amplitude_error(queries: int, k_max: int, a: float) -> float:

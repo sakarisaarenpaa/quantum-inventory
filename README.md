@@ -1,65 +1,82 @@
 # quantum-inventory
 
-Two-stage **quantum stochastic optimization** for a multi-echelon inventory
-problem: the DQA + QAE algorithm of Rotello et al.,
+A small research codebase that asks one question: if you had a good quantum
+computer, could it help decide how much stock to hold back at a warehouse
+versus pushing it out to stores?
+
+It reimplements the algorithm from Rotello et al.,
 [*Calculating the expected value function of a two-stage stochastic
-optimization program with a quantum algorithm*](https://arxiv.org/abs/2402.15029),
-adapted from stochastic unit commitment to DC/store replenishment under
-**correlated store demand**. Everything is validated against exact classical
-enumeration; all quantum circuits are simulated classically with Qiskit Aer.
+optimization program with a quantum algorithm*](https://arxiv.org/abs/2402.15029)
+(originally for power-grid unit commitment) and applies it to retail
+inventory where store demand is correlated. Every quantum circuit is
+simulated on a normal computer with Qiskit Aer, and every quantum result is
+checked against an exact classical answer.
 
-## Problem
+Short version of what we found:
 
-Single distribution center (reserve `y0`), N stores (push `y_i`), one
-slow-moving SKU, one period, total stock `S`. Demand per store lives on bins
-`{0,1,2,"3+"}` (the top bin is censored; its cost uses `E[cost | demand >= 3]`
-under a tail distribution). Demand is correlated through a K-state latent
-market factor (quiet/normal/busy/promo) with a knob `rho` sweeping
-independence → strong tail dependence at fixed marginals. After demand `xi` is
-revealed, recourse ships `z_i` units from the reserve (`sum z_i <= y0`) with a
-fixed dispatch charge `Kd`, per-unit expediting `ce`, shortage penalty `p` and
-markdown cost `h`:
+- The quantum estimator converges to the right answer and at the expected
+  faster rate (error ~ 1/M instead of 1/√M for M samples).
+- For the plain expected cost, a good classical method (randomized
+  quasi-Monte Carlo) matches that rate on this problem, so there is no
+  quantum advantage there.
+- For a tail-risk number ("how likely is a really bad day?"), the classical
+  tricks stop working and the quantum estimator keeps its edge.
+- Keeping that edge needs two-qubit gate errors around 2×10⁻⁷, roughly
+  4,000 times better than current hardware.
+
+## The problem
+
+One distribution center (DC) and N stores sell one slow-moving product over
+one period. You have `S` units in total. Before demand is known you decide
+how many to keep at the DC (`y0`) and how many to send to each store (`y_i`).
+
+Then demand shows up. If a store runs short, you can ship extra units from
+the DC reserve (`z_i`), paying a fixed charge per truck (`Kd`) plus a
+per-unit cost (`ce`). Whatever is still short costs `p` per unit; whatever is
+left over costs `h` per unit. The cost after demand `xi` is revealed is
 
 ```
 Q(x, xi) = min_z  sum_i [ Kd*1[z_i>0] + ce*z_i + p*(xi_i - y_i - z_i)^+ + h*(y_i + z_i - xi_i)^+ ]
            s.t.   sum_i z_i <= y0
 ```
 
-The fixed dispatch charge makes the recourse combinatorial, and demand
-correlation breaks the independence assumptions behind analytical
-(newsvendor / Clark–Scarf) methods — this is the setting where classical
-scenario-based methods suffer most.
+and the goal is to pick `x = (y0, y)` minimizing first-stage holding cost
+plus `phi(x) = E[Q(x, xi)]`.
 
-The quantum kernel estimates the expected value function
-`phi(x) = E[Q(x, xi)]` for a candidate allocation `x`; a classical outer loop
-minimizes `f(x) + phi(x)` over the feasible integer allocations of `S`.
+Two things make this harder than a textbook newsvendor problem:
 
-## Method
+- The fixed truck charge `Kd` turns the second stage into a small
+  combinatorial problem.
+- Store demands move together. A hidden "market state" (quiet, normal, busy,
+  promo) drives all stores at once, and the knob `rho` goes from independent
+  stores (0) to strongly linked ones (1) without changing any single store's
+  demand distribution.
 
-- **Correlated demand state prep `V_xi`** (`quantum/state_prep.py`): a latent
-  loader plus N·K conditional loaders — **linear in the number of stores**,
-  never exponential in the joint scenario space. Statevector amplitudes match
-  the analytic joint pmf to 1e-12.
-- **Cost Hamiltonian `H_Q`** (`quantum/hamiltonian.py`): per-store diagonal
-  operators (with an exact Walsh–Hadamard Z-decomposition for gate
-  accounting); censored-tail correction lives in a single shared module
-  (`cost_tables.py`) used by both classical and quantum paths.
-- **Digitized quantum annealing** (`quantum/dqa.py`) solves the recourse: a
-  penalty variant (binary `z`, transverse-field mixer) and a
-  constraint-preserving variant (popcount-unary `z` + slack, Dicke initial
-  state, pair-normalized XY mixer that conserves feasibility exactly).
-- **Cost oracle + amplitude estimation** (`quantum/oracle.py`,
-  `estimators.py`): a validation-only exact oracle, plus a scalable linearized
-  `F_sin` oracle (per-store controlled rotations, small-angle bias corrected
-  classically); canonical QPE-QAE with exact outcome distributions, and IQAE
-  via qiskit-algorithms + Aer.
-- **Classical baselines** (`classical/exact.py`, `classical/monte_carlo.py`,
-  `classical/variance_reduction.py`): exact enumeration ground truth, a Monte
-  Carlo estimator with exact per-sample recourse, and variance-reduced
-  opponents (antithetic variates, control variates, randomized quasi-Monte
-  Carlo) for an honest strongest-classical comparison.
+Demand per store is binned to `{0, 1, 2, 3+}`. The top bin is open-ended, so
+its cost uses the expected cost given demand is at least 3, not the cost at
+exactly 3. That correction lives in one place (`cost_tables.py`) and both the
+classical and quantum code use it.
+
+## How it works
+
+The quantum part estimates `phi(x)` for one candidate `x`. A classical loop
+tries the candidates and keeps the cheapest.
+
+| Piece | File | What it does |
+|---|---|---|
+| Demand loader | `quantum/state_prep.py` | Loads the correlated demand distribution into qubits. Cost grows linearly with the number of stores, not with the 4^N possible scenarios. |
+| Cost Hamiltonian | `quantum/hamiltonian.py` | Encodes the per-store cost tables as diagonal operators. |
+| Annealer (DQA) | `quantum/dqa.py` | Finds the best recourse shipment `z` for every demand scenario at once. Two versions: a penalty version, and one that only ever visits shipments the DC can actually supply. |
+| Cost oracle | `quantum/oracle.py` | Writes the cost into the amplitude of one extra qubit. One exact (but exponentially expensive) version for checking, one cheap approximate version with a known bias that we correct afterwards. |
+| Amplitude estimation | `quantum/estimators.py`, `quantum/mlae.py` | Reads that amplitude out with canonical QAE, iterative QAE, or a depth-limited maximum-likelihood version that accounts for noise. |
+| Glue | `quantum/pipeline.py` | Assembles the full circuit for a candidate and runs the outer optimization loop. |
+| Noise | `quantum/noise.py` | Adds two-qubit depolarizing noise and fits how fast it washes out the signal. |
+| Resource counts | `quantum/resources.py` | Qubit and gate estimates out to 1,000 stores. |
+| Classical baselines | `classical/` | Exact enumeration (the ground truth), plain Monte Carlo, and variance-reduced Monte Carlo (antithetic, control variates, randomized QMC). |
 
 ## Setup
+
+Needs Python 3.11 or newer.
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
@@ -67,10 +84,13 @@ pip install -e ".[quantum,dev]"
 pytest
 ```
 
-Requires Python ≥ 3.11. The classical components need only numpy/scipy/pyyaml;
-`[quantum]` pulls qiskit + qiskit-aer + qiskit-algorithms.
+Install in editable mode (`-e`): `load_instance` reads
+`config/instances.yaml` relative to the source tree.
 
-## Quickstart
+The classical code only needs numpy, scipy and pyyaml. The `quantum` extra
+adds qiskit, qiskit-aer and qiskit-algorithms.
+
+## Quick example
 
 ```python
 from quantum_inventory.config import load_instance
@@ -78,170 +98,161 @@ from quantum_inventory.classical.exact import solve
 
 inst = load_instance("baseline", rho=0.5)
 sol = solve(inst.model, inst.params, inst.total_stock, inst.n_recourse, y_max=3)
-print(sol.best)   # exact optimizer x* = (y0, y) with objective breakdown
+print(sol.best)   # best (y0, y) and its cost breakdown
 ```
 
-## Reproducing the results
+There are two instances in `config/instances.yaml`: `baseline` (3 stores,
+4 demand bins) and `debug_small` (2 stores, binary demand, about 8 qubits),
+which is handy for fast experiments.
 
-Each script writes its data and figures to `results/` (gitignored — everything
-regenerates from code); `experiments/make_figures.py` builds the publication
-figures in `figures/`:
+## Running the experiments
 
-```bash
-python experiments/phase0_exact_surface.py    # exact o(x) surface + y0* vs rho
-python experiments/phase1_mc_error.py         # MC RMSE vs samples, ~M^-0.5
-python experiments/phase2_qae_histograms.py   # canonical QAE vs MC histograms
-python experiments/phase2_money_plot.py       # IQAE 1/M vs MC 1/sqrt(M), ~25 min
-python experiments/phase3_dqa_convergence.py  # DQA delta(T), Kd hardness, ~20 min
-python experiments/phase4_end_to_end.py       # end-to-end pipeline + argmin grid, ~30 min
-python experiments/phase4b_richardson.py      # Richardson bias removal
-python experiments/phase5_variance_reduction.py  # variance-reduced classical baselines vs QAE
-python experiments/phase6_tail_risk.py        # tail-probability estimand: P(Q >= t), ~40 min
-python experiments/phase7_noise.py            # noise-limited QAE: fidelity frontier, ~3 h
-python experiments/exp1_correlation_sweep.py  # pooling vs correlation (headline econ)
-python experiments/exp2_stateprep_cost.py     # V_xi gate accounting vs N, K
-python experiments/exp3_resource_extrapolation.py  # table to N=1000 stores
+Each script writes data and plots to `results/` (not checked in).
+`experiments/make_figures.py` builds the figures in `figures/`.
+Run times are rough and only listed where measured.
+
+| Script | What it shows | Time |
+|---|---|---|
+| `phase0_exact_surface.py` | Exact cost surface; best DC reserve vs `rho` | |
+| `phase1_mc_error.py` | Monte Carlo error falls like 1/√M | |
+| `phase2_qae_histograms.py` | Canonical QAE vs Monte Carlo estimate distributions | |
+| `phase2_money_plot.py` | Iterative QAE (1/M) vs Monte Carlo (1/√M) | ~25 min |
+| `phase3_dqa_convergence.py` | How well the annealer converges, and how `Kd` makes it harder | ~20 min |
+| `phase4_end_to_end.py` | Full pipeline and outer-loop argmin | ~30 min |
+| `phase4b_richardson.py` | Removing annealing bias by extrapolation | |
+| `phase5_variance_reduction.py` | Stronger classical baselines vs QAE | |
+| `phase6_tail_risk.py` | Tail probability `P(Q >= t)` | ~40 min |
+| `phase7_noise.py` | How much gate noise the advantage can survive | ~3 h |
+| `exp1_correlation_sweep.py` | Value of holding stock at the DC vs correlation | |
+| `exp2_stateprep_cost.py` | Gate counts for the demand loader vs N and K | |
+| `exp3_resource_extrapolation.py` | Resource table out to N = 1,000 stores | |
+
+Run them as `python experiments/<script>`.
+
+## Results in more detail
+
+### Expected cost: classical QMC catches up
+
+Plain Monte Carlo is the weakest classical opponent, so phase 5 compares
+QAE against better ones on the same instance, counting one demand sample as
+one oracle call:
+
+- **Antithetic variates** barely help (about 1.1× lower error). The cost is
+  dominated by the rare promo state, and paired samples are only weakly
+  anti-correlated (about −0.10).
+- **Control variates**, using the cost without any recourse (whose mean is
+  known exactly), cut the error about 2.5× but keep the 1/√M rate.
+- **Randomized QMC** (scrambled Sobol points) improves the rate itself. Its
+  measured slope is −0.81, the same as iterative QAE's −0.82. Combined with
+  the control variate it gets lower error than QAE at the same call count
+  (0.007 vs 0.012 at around 2–3k calls).
+
+This isn't only because the problem is low-dimensional. Expected cost is a
+sum of per-store costs, which QMC handles well, and it keeps a slope near
+−0.8 with more than 10× gains even at 8–12 stores.
+
+### Tail risk: where QAE still wins
+
+Change the question to "what is the probability that cost exceeds `t`?"
+(with `t` chosen so the answer is about 2%). That is the number you need for
+chance constraints or value-at-risk. An indicator function like this is
+exactly what QMC, control variates and antithetic sampling are bad at: at
+N = 10 stores, QMC's gain drops to 1.2–1.6× and its slope to −0.55.
+
+On the quantum side the probability *is* the amplitude, so nothing else in
+the pipeline changes (`quantum/oracle.py:f_threshold_gate`). At N = 3, QAE
+reaches error 9×10⁻⁵ at about 7k oracle calls (slope −0.87), where Monte
+Carlo is at 1.4×10⁻³ and QMC at 4×10⁻⁴.
+
+To make N = 10 tractable classically we solve the recourse with a dynamic
+program (`classical/exact.py:recourse_cost_dp`); brute-force enumeration of
+shipments grows exponentially with N.
+
+### What noise does to that advantage
+
+Two-qubit depolarizing noise at rate p₂ damps the Grover oscillation:
+
+```
+p(k) = b + (sin²((2k+1)θ) − b) · exp(−λ(2k+1)),   λ = α · p₂ · CX_A
 ```
 
-Simulation gotcha worth knowing: when idle qubits are present, qiskit's
-transpiler synthesizes a bare multi-controlled X with a relative-phase
-dirty-ancilla method. Forward probabilities look perfect, but the phases
-corrupt Grover interference (QAE silently converges to the wrong amplitude).
-The recourse writer therefore builds its MCX as X-wrap + H·MCPhase(π)·H,
-which is phase-exact; `test_writer_transpiles_phase_exactly` and
-`test_grover_rotation_law_at_baseline_scale` guard the regression.
+where CX_A is the number of CNOTs per application of the state-preparation
+circuit (about 19,385 for the 15-qubit tail-risk circuit). We fit α = 0.84
+exactly with density-matrix simulation on `debug_small`, and noisy
+trajectories on the full 15-qubit circuit agree (α ≈ 0.7 ± 0.3).
 
-## Layout
+Damping limits how many Grover steps are useful (about 1/(2λ)), which pushes
+the error rate back toward 1/√M. The noise-aware MLAE in `quantum/mlae.py`
+works within that limit. Result: noisy QAE beats the phase-6 QMC baseline at
+M = 32,768 only when p₂ is below about 2.4×10⁻⁷.
+
+## Gotchas we hit
+
+These each cost real debugging time. Tests guard all three.
+
+1. **Multi-controlled X gates with idle qubits.** Qiskit's transpiler can
+   build a bare multi-controlled X using a method that is only correct up to
+   relative phases. Forward probabilities look fine, but Grover interference
+   breaks and QAE quietly converges to the wrong value. The recourse writer
+   builds its MCX as X-wrap + H·MCPhase(π)·H instead, which is
+   phase-exact. See `test_writer_transpiles_phase_exactly` and
+   `test_grover_rotation_law_at_baseline_scale`.
+
+2. **Aer's noisy counts ignore the seed at 14+ qubits.** Gate fusion
+   collapses sampling, so different seeds return identical counts. We sample
+   from per-trajectory saved probabilities instead
+   (`noise.py:trajectory_probabilities`).
+
+3. **Fit the noise model over the depths you actually use.** The damping law
+   is an approximation. Fitting it over all Grover depths makes it accurate
+   at high depth, where there is no signal left, and inaccurate at low depth,
+   where the estimator works. At p₂ = 10⁻⁵ that biased the estimate low by
+   about 6×10⁻³ (true value 0.013). `fit_damping(..., k_max=...)` limits
+   the fit range and cuts the worst residual from 0.076 to 0.011.
+
+## Limitations
+
+What this repo shows:
+
+1. The quantum estimate converges to the exact answer from enumeration.
+2. QAE converges at 1/M versus 1/√M for plain Monte Carlo (QMC closes that
+   gap for expected cost, see above).
+3. The quantum cost depends on register size and precision, not on the
+   number of demand scenarios (4^N for N stores).
+4. Qubit and gate estimates for this retail problem as it scales.
+
+What it does not show:
+
+- Any real-world speedup. The simulations run on a classical computer and
+  get exponentially slower with size.
+- Any advantage at demo scale. With 3 stores, a spreadsheet wins. The claims
+  are about how things scale.
+- Usefulness on today's hardware. Canonical QAE needs deep circuits, and the
+  noise threshold above is far beyond current devices
+  (`quantum/resources.py:noise_limited_grover_power`).
+
+## Repository layout
 
 ```
-config/instances.yaml         # costs, stock, mixture params, correlation knob
+config/instances.yaml     problem instances: costs, stock, demand model, rho
 src/quantum_inventory/
-  cost_tables.py              # per-store cost tables + censored-tail correction
-  demand_model.py             # latent-mixture demand: joint pmf, sampler, rho knob
-  config.py                   # YAML -> typed Instance
-  classical/exact.py          # exact phi(x), o(x), q-bounds, optimizer
-  classical/monte_carlo.py    # MC baseline with exact recourse
-  classical/variance_reduction.py  # antithetic, control-variate, RQMC estimators
-  quantum/                    # state prep, H_Q, DQA, oracles, QAE, noise, MLAE, resources
-tests/                        # anchors + brute-force cross-checks
-experiments/                  # runnable experiments; deliverable figures
+  cost_tables.py          per-store cost tables, including the top-bin correction
+  demand_model.py         correlated demand: joint pmf, sampling, rho knob
+  config.py               YAML -> Instance
+  classical/              exact solver, Monte Carlo, variance reduction
+  quantum/                state prep, Hamiltonian, annealer, oracles, QAE, noise, resources
+tests/                    unit tests and brute-force cross-checks
+experiments/              one script per experiment, plus make_figures.py
+figures/                  figures used in the write-up
 ```
-
-## Strengthened classical baselines
-
-Plain MC is the *weakest* fair classical opponent, so Phase 5
-(`classical/variance_reduction.py`, `figures/fig8_variance_reduction`) fields
-variance-reduced estimators against QAE on the same instance at x*, with the
-same oracle-call accounting (one demand sample = one application of A):
-
-- **Antithetic variates** buy essentially nothing here (measured ~1.1× RMSE):
-  the recourse cost is convex and dominated by the rare promo state, so the
-  antithetic pair correlation is only about −0.10.
-- **Control variates** (the separable no-recourse cost, whose expectation is
-  exact from per-store marginals) cut RMSE ~2.5× but keep the M^(−1/2) rate.
-- **Randomized QMC** (scrambled Sobol over the (1+N)-dimensional uniform cube)
-  improves the *rate* itself: measured slope −0.81, statistically identical to
-  IQAE's measured −0.82, and combined with the control variate it reaches
-  lower absolute error than IQAE at equal oracle calls (0.007 vs 0.012 at
-  ~2–3k calls).
-
-The honest conclusion: on this low-dimensional integrand (1 latent + N = 3
-store coordinates), the QAE rate advantage over the *strongest* classical
-estimator disappears — QMC already delivers near-O(1/M) classically.  The
-rate-separation claim below is therefore against i.i.d. MC specifically; the
-regime where QAE's O(1/M) has no classical counterpart is high effective
-dimension (many stores / rough integrands), where QMC degrades toward
-O(1/√M) but the quantum kernel's scenario-count independence keeps its rate.
-
-### Where the quantum rate survives: tail risk
-
-RQMC's win above is not about low *nominal* dimension: E[Q] is a sum of
-per-store costs, so its variance lives in first-order ANOVA terms and RQMC
-keeps slope ≈ −0.8 with >10× gains even at N = 8–12 stores with rho = 0 and a
-tight reserve.  What breaks it is changing the **estimand** to the tail
-probability P(Q ≥ t) (p ≈ 2%) — the number a risk manager needs for chance
-constraints and VaR.  The indicator concentrates all variance on a thin
-diagonal boundary (a pure high-order interaction): RQMC's gain collapses to
-1.2–1.6× with measured slope −0.55 at N = 10, and control variates /
-antithetic pairs die on indicators too.  Meanwhile the amplitude *is* that
-probability (`quantum/oracle.py:f_threshold_gate`, an indicator-angle
-F_exact; the Woerner–Egger quantum-risk-analysis setting), so the QAE chain
-runs unchanged — measured on the N = 3 tail at slope −0.87 with RMSE
-9×10⁻⁵ at ~7k oracle calls, where MC sits at 1.4×10⁻³ and RQMC at
-4×10⁻⁴ — and its query count for a target precision depends on the
-amplitude, not on N.  Phase 6 (`experiments/phase6_tail_risk.py`,
-fig9) is this comparison; the DP recourse solver
-(`classical/exact.py:recourse_cost_dp`) is what makes the N = 10 classical
-side computable at all (the z-grid enumeration is exponential in N).
-
-### What that advantage costs in gate fidelity
-
-Phase 7 (`experiments/phase7_noise.py`, fig10) prices the tail-risk
-advantage in hardware terms.  Two-qubit depolarizing noise at rate p₂ damps
-the Grover oscillation as p(k) = b + (sin²((2k+1)θ) − b)·e^(−λ(2k+1)) with
-λ = α·p₂·CX_A — fitted **exactly** (density matrix, α = 0.84 across six
-noise rates at debug_small scale) and endorsed by noise trajectories on the
-15-qubit baseline chain (α ≈ 0.7 ± 0.3; the transpiled chain costs CX_A ≈
-19,385 per application of A).  Damping caps the useful Grover power at
-k_max ≈ 1/(2λ), which bends the QAE rate from 1/M back to 1/√M; a
-depth-capped MLAE (`quantum/mlae.py`, with the damping calibrated into its
-likelihood) rides that cap.  The measured frontier: noisy QAE still beats
-the Phase-6 RQMC anchor at M = 32,768 only below **p₂\* ≈ 2.4×10⁻⁷** —
-roughly 4,000× beyond today's ~10⁻³ hardware, which turns the "fault-
-tolerant territory" caveat below into a number.
-
-Two implementation notes that cost real debugging time, both guarded by
-tests in `tests/test_noise.py`:
-
-- **Aer's measured counts are not seed-faithful for noisy circuits at ≥14
-  qubits** — gate fusion collapses the sampling, so independent seeds
-  return byte-identical counts.  Calibration and estimator therefore both
-  sample from per-trajectory saved probabilities
-  (`noise.py:trajectory_probabilities`).
-- **The damping law is an *effective* model, so it must be calibrated over
-  the depths the estimator actually samples.**  A fit spanning the full
-  k-sweep buys accuracy at high k — where the oscillation is dead and
-  carries no information — at the cost of the low-k range a depth-capped
-  MLAE uses: at p₂ = 1e-5 the global fit overpredicts the ancilla
-  probability by +0.02…+0.08 for k ≤ 4, biasing the estimate low by ~6×10⁻³
-  at an amplitude of 0.013.  `fit_damping(..., k_max=...)` restricts the
-  fit and cuts the worst residual there from 0.076 to 0.011.  This bounds
-  what the calibrated model is *for*: it predicts k_max and the convergence
-  rate (which is what the frontier above rests on) far more accurately than
-  it predicts a point estimate at small amplitude.
-
-## Scope and limitations
-
-What this repo demonstrates:
-
-1. **Correctness** — the quantum estimate converges to the exact expected
-   value function computed by enumeration.
-2. **Convergence-rate separation** — O(1/M) for QAE vs O(1/√M) for i.i.d.
-   Monte Carlo on the same wavefunction (see *Strengthened classical
-   baselines* for how far randomized QMC closes this gap classically).
-3. **Scenario-count independence** — the quantum kernel's cost depends on the
-   recourse register size and target precision, not on the number of demand
-   scenarios (4^N for N stores).
-4. **A resource estimate for the retail domain** — qubits and gate counts as
-   a function of stores, demand levels and allocation granularity.
-
-What it does **not** claim:
-
-- Any wall-clock speedup — simulation is classical and exponentially costly.
-- Advantage over classical exact enumeration at demo scale (a spreadsheet
-  beats everything at N=3; the claims are about scaling structure).
-- NISQ practicality — canonical QAE is deep, and the resource estimates above
-  are firmly in fault-tolerant territory; Phase 7 quantifies this as a
-  2-qubit error-rate threshold p₂* ≈ 2.4×10⁻⁷ for the tail-risk advantage
-  at demo scale (`quantum/resources.py:noise_limited_grover_power`).
 
 ## Reference
 
-Rotello, Graf, Reynolds, Jones, Winkleblack, Jones —
+Rotello, Graf, Reynolds, Jones, Winkleblack, Jones.
 *Calculating the expected value function of a two-stage stochastic
-optimization program with a quantum algorithm*,
+optimization program with a quantum algorithm.*
 [arXiv:2402.15029](https://arxiv.org/abs/2402.15029).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

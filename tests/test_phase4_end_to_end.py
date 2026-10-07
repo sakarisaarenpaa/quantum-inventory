@@ -223,3 +223,12 @@ def test_richardson_helpers():
     assert local_decay_exponent(*v) == pytest.approx(p, abs=1e-9)
     # degenerate ladder (already converged, e.g. y0=0) -> NaN exponent
     assert np.isnan(local_decay_exponent(2.0, 2.0, 2.0))
+
+
+def test_outer_loop_rejects_candidates_off_the_stock_budget():
+    inst = load_instance("debug_small")
+    with pytest.raises(ValueError, match="does not allocate"):
+        optimize_first_stage(
+            inst.model, inst.params, inst.total_stock, inst.n_recourse,
+            n_layers=4, candidates=[(1, (1, 1))],
+        )

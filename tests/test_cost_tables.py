@@ -15,7 +15,7 @@ TAIL = TailDistribution(values=(3, 4, 5, 6), probs=(0.55, 0.25, 0.12, 0.08))
 
 
 def test_uncensored_bins_match_direct_formula():
-    table = store_cost_table(y_i=1, store=0, params=PARAMS, tail=TAIL, n_levels=4, n_recourse=4)
+    table = store_cost_table(y_i=1, params=PARAMS, tail=TAIL, n_levels=4, n_recourse=4)
     for b in range(3):  # bins 0..2 are exact demand levels
         for z in range(4):
             on_hand = 1 + z
@@ -35,7 +35,7 @@ def test_censored_bin_uses_tail_expectation():
     risk and biases the optimal DC reserve downward.
     """
     y_i = 0
-    table = store_cost_table(y_i, 0, PARAMS, TAIL, n_levels=4, n_recourse=4)
+    table = store_cost_table(y_i, PARAMS, TAIL, n_levels=4, n_recourse=4)
     for z in range(4):
         on_hand = y_i + z
         pairs = list(zip(TAIL.values, TAIL.probs, strict=True))
@@ -49,7 +49,7 @@ def test_censored_bin_uses_tail_expectation():
 
 
 def test_dispatch_charge_only_when_shipping():
-    table = store_cost_table(2, 0, PARAMS, TAIL, n_levels=4, n_recourse=4)
+    table = store_cost_table(2, PARAMS, TAIL, n_levels=4, n_recourse=4)
     # difference between z=1 and z=0 at abundant stock (bin 0) is Kd + ce + h
     assert table[0, 1] - table[0, 0] == pytest.approx(PARAMS.Kd + PARAMS.ce + PARAMS.h, abs=1e-12)
     # z=2 adds only ce + h on top of z=1 (no second dispatch charge)

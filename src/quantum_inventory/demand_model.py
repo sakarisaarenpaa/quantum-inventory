@@ -2,10 +2,10 @@
 
 K latent "market states" (e.g. quiet / normal / busy / promo-spike); store
 demands are conditionally independent given the latent state.  This is the
-natural discrete copula-like structure of the implementation plan (Sec. 4.1):
-it produces genuine tail dependence (all stores spike together in the promo
-state) and maps directly onto the quantum state-preparation circuit
-V_xi = (latent loader) followed by per-store conditional loaders.
+natural discrete copula-like structure: it produces genuine tail dependence
+(all stores spike together in the promo state) and maps directly onto the
+quantum state-preparation circuit V_xi = (latent loader) followed by
+per-store conditional loaders.
 
 A single knob ``rho`` in [0, 1] interpolates every conditional pmf between the
 mixture marginal (rho = 0: all states identical, stores independent) and the
@@ -198,7 +198,11 @@ class LatentMixtureDemand:
         ks = rng.choice(self.n_states, size=size, p=self.weights)
         u = rng.random((size, self.n_stores))
         cdfs = np.cumsum(self.cond_pmfs, axis=2)             # (K, N, L)
-        return (u[:, :, None] > cdfs[ks]).sum(axis=2).astype(int)
+        bins = (u[:, :, None] > cdfs[ks]).sum(axis=2).astype(int)
+        # cdf[-1] can round to just below 1 (e.g. 1 - 3e-16 on the baseline
+        # at some rho) while u can be as large as 1 - 2^-53; clamp so such a
+        # draw lands in the top bin instead of the nonexistent bin L.
+        return np.minimum(bins, self.n_levels - 1)
 
     def bins_from_uniforms(self, u01: np.ndarray) -> np.ndarray:
         """Map uniforms on [0,1)^(1+N) to joint demand bins, shape (M, N).

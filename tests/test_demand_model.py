@@ -95,3 +95,29 @@ def test_config_loads_baseline_instance():
     hi = load_instance("baseline", rho=1.0)
     assert lo.model.pairwise_correlation() < hi.model.pairwise_correlation()
     np.testing.assert_allclose(lo.model.marginal(0), hi.model.marginal(0), atol=1e-12)
+
+
+def test_sample_clamps_when_cdf_rounds_below_one():
+    """A pmf whose cumsum ends at 1 - 3e-16 must not yield the phantom bin L.
+
+    rng.random() can return values up to 1 - 2**-53, which exceeds such a
+    cdf; without the clamp the draw indexes one past the last cost-table row.
+    """
+
+    class MaxUniform:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def choice(self, *args, **kwargs):
+            return self._inner.choice(*args, **kwargs)
+
+        def random(self, shape):
+            return np.full(shape, np.nextafter(1.0, 0.0))
+
+    pmf = np.array([0.1, 0.2, 0.3, 0.4 - 3e-16])
+    model = LatentMixtureDemand(
+        weights=np.array([1.0]), cond_pmfs=pmf[None, None, :], tail=TAIL
+    )
+    assert np.cumsum(pmf)[-1] < np.nextafter(1.0, 0.0)
+    bins = model.sample(MaxUniform(np.random.default_rng(0)), 5)
+    assert bins.max() == model.n_levels - 1

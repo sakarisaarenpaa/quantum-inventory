@@ -19,15 +19,31 @@ import numpy as np
 from qiskit import QuantumCircuit, QuantumRegister
 from qiskit.circuit.library import MCPhaseGate, StatePreparation, grover_operator
 
-from ..classical.exact import expected_value_function, q_bounds, scenario_recourse
+from ..classical.exact import (
+    expected_value_function,
+    q_bounds,
+    scenario_recourse,
+    tail_probability,
+)
 from ..cost_tables import CostParams, all_store_tables, first_stage_cost
 from ..demand_model import LatentMixtureDemand
-from .oracle import SinOracle, f_exact_gate
-from .state_prep import (
-    demand_value_to_bins,
-    n_latent_qubits,
-    v_xi,
+from .dqa import (
+    DQALayout,
+    anneal_statevector,
+    cost_diagonal,
+    dicke_amplitudes,
+    dqa_layers_circuit_local,
 )
+from .hamiltonian import default_penalty_weight
+from .oracle import (
+    SinOracle,
+    f_exact_gate,
+    f_sin_circuit,
+    f_threshold_gate,
+    sin_oracle_calibration,
+    total_cost_grid,
+)
+from .state_prep import demand_value_to_bins, n_latent_qubits, v_xi
 
 
 def optimal_recourse_writer(
@@ -98,6 +114,50 @@ class PreparedProblem:
         return a * (self.qu - self.ql) + self.ql
 
 
+def _assemble_a(
+    model: LatentMixtureDemand,
+    tables: np.ndarray,
+    y0: int,
+    n_recourse: int,
+    oracle_gate,
+    name: str,
+) -> tuple[QuantumCircuit, QuantumCircuit]:
+    """(A, Q) for A = F (W V_xi ⊗ I) with the given oracle gate F.
+
+    ``oracle_gate`` is appended on ``[ancilla] + demand + recourse``; the
+    ancilla is the last qubit and the good state is ancilla |1>.
+    """
+    dem_bits = model.n_stores * int(np.log2(model.n_levels))
+    rec_bits = model.n_stores * int(np.log2(n_recourse))
+    n_lat = n_latent_qubits(model)
+
+    demand = QuantumRegister(dem_bits, "xi")
+    recourse = QuantumRegister(rec_bits, "z")
+    regs = [demand, recourse]
+    latent_qubits = []
+    if n_lat:
+        latent = QuantumRegister(n_lat, "k")
+        regs.append(latent)
+        latent_qubits = latent[:]
+    ancilla = QuantumRegister(1, "anc")
+    regs.append(ancilla)
+    qc = QuantumCircuit(*regs, name=name)
+
+    qc.compose(v_xi(model), qubits=demand[:] + latent_qubits, inplace=True)
+    writer = optimal_recourse_writer(model, tables, y0, n_recourse)
+    qc.compose(writer, qubits=demand[:] + recourse[:], inplace=True)
+    qc.append(oracle_gate, [ancilla[0]] + demand[:] + recourse[:])
+    return qc, _grover(qc)
+
+
+def _grover(a_circuit: QuantumCircuit) -> QuantumCircuit:
+    """Q = A S_0 A^dag S_chi, with S_chi phase-flipping ancilla |1> (last qubit)."""
+    n_sys = a_circuit.num_qubits
+    flip = QuantumCircuit(n_sys, name="S_chi")
+    flip.z(n_sys - 1)
+    return grover_operator(oracle=flip, state_preparation=a_circuit)
+
+
 def build_problem(
     model: LatentMixtureDemand,
     params: CostParams,
@@ -110,36 +170,11 @@ def build_problem(
     tables = all_store_tables(y, params, model.tail, n_levels, n_recourse)
     ql, qu = q_bounds(model, tables, y0)
     phi = expected_value_function(model, tables, y0)
-
-    dem_bits = model.n_stores * int(np.log2(n_levels))
-    rec_bits = model.n_stores * int(np.log2(n_recourse))
-    n_lat = n_latent_qubits(model)
-
-    demand = QuantumRegister(dem_bits, "xi")
-    recourse = QuantumRegister(rec_bits, "z")
-    regs = [demand, recourse]
-    if n_lat:
-        latent = QuantumRegister(n_lat, "k")
-        regs.append(latent)
-    ancilla = QuantumRegister(1, "anc")
-    regs.append(ancilla)
-    qc = QuantumCircuit(*regs, name="A")
-
-    prep = v_xi(model)
-    qc.compose(prep, qubits=demand[:] + (latent[:] if n_lat else []), inplace=True)
-    writer = optimal_recourse_writer(model, tables, y0, n_recourse)
-    qc.compose(writer, qubits=demand[:] + recourse[:], inplace=True)
-    qc.append(
+    qc, grover = _assemble_a(
+        model, tables, y0, n_recourse,
         f_exact_gate(tables, ql, qu, n_levels, n_recourse),
-        [ancilla[0]] + demand[:] + recourse[:],
+        name="A",
     )
-
-    n_sys = qc.num_qubits
-    # phase-flip the good state (ancilla |1>); GroverOperator adds S_0 and A, A^dag
-    flip = QuantumCircuit(n_sys, name="S_chi")
-    flip.z(n_sys - 1)
-    grover = grover_operator(oracle=flip, state_preparation=qc)
-
     return PreparedProblem(
         a_circuit=qc,
         grover=grover,
@@ -147,7 +182,7 @@ def build_problem(
         qu=qu,
         a_exact=(phi - ql) / (qu - ql),
         phi_exact=phi,
-        n_system_qubits=n_sys,
+        n_system_qubits=qc.num_qubits,
     )
 
 
@@ -168,41 +203,14 @@ def build_tail_problem(
     which classical variance reduction collapses (Phase 6) while the QAE
     chain is unchanged — the amplitude is native.
     """
-    from ..classical.exact import tail_probability
-    from .oracle import f_threshold_gate
-
     n_levels = model.n_levels
     tables = all_store_tables(y, params, model.tail, n_levels, n_recourse)
     p_exact = tail_probability(model, tables, y0, thresh)
-
-    dem_bits = model.n_stores * int(np.log2(n_levels))
-    rec_bits = model.n_stores * int(np.log2(n_recourse))
-    n_lat = n_latent_qubits(model)
-
-    demand = QuantumRegister(dem_bits, "xi")
-    recourse = QuantumRegister(rec_bits, "z")
-    regs = [demand, recourse]
-    if n_lat:
-        latent = QuantumRegister(n_lat, "k")
-        regs.append(latent)
-    ancilla = QuantumRegister(1, "anc")
-    regs.append(ancilla)
-    qc = QuantumCircuit(*regs, name="A_tail")
-
-    prep = v_xi(model)
-    qc.compose(prep, qubits=demand[:] + (latent[:] if n_lat else []), inplace=True)
-    writer = optimal_recourse_writer(model, tables, y0, n_recourse)
-    qc.compose(writer, qubits=demand[:] + recourse[:], inplace=True)
-    qc.append(
+    qc, grover = _assemble_a(
+        model, tables, y0, n_recourse,
         f_threshold_gate(tables, thresh, n_levels, n_recourse),
-        [ancilla[0]] + demand[:] + recourse[:],
+        name="A_tail",
     )
-
-    n_sys = qc.num_qubits
-    flip = QuantumCircuit(n_sys, name="S_chi")
-    flip.z(n_sys - 1)
-    grover = grover_operator(oracle=flip, state_preparation=qc)
-
     return PreparedProblem(
         a_circuit=qc,
         grover=grover,
@@ -210,7 +218,7 @@ def build_tail_problem(
         qu=1.0,
         a_exact=p_exact,
         phi_exact=p_exact,
-        n_system_qubits=n_sys,
+        n_system_qubits=qc.num_qubits,
     )
 
 
@@ -249,14 +257,6 @@ def build_dqa_sin_problem(
     lam: float | None = None,
 ) -> SinProblem:
     """Assemble the end-to-end A for candidate x: state prep, anneal, F_sin."""
-    from .dqa import (
-        DQALayout,
-        dicke_amplitudes,
-        dqa_layers_circuit_local,
-    )
-    from .hamiltonian import default_penalty_weight
-    from .oracle import f_sin_circuit, sin_oracle_calibration, total_cost_grid
-
     tables = all_store_tables(y, params, model.tail, model.n_levels, n_recourse)
     layout = DQALayout(
         variant=variant,
@@ -299,11 +299,9 @@ def build_dqa_sin_problem(
         inplace=True,
     )
 
-    flip = QuantumCircuit(n_sys, name="S_chi")
-    flip.z(n_sys - 1)
     return SinProblem(
         a_circuit=qc,
-        grover=grover_operator(oracle=flip, state_preparation=qc),
+        grover=_grover(qc),
         oracle=oracle,
         phi_exact=expected_value_function(model, tables, y0),
         first_stage=first_stage_cost(y0, y, params),
@@ -359,6 +357,9 @@ def optimize_first_stage(
     """
     from qiskit.quantum_info import Statevector
 
+    for y0, y in candidates:
+        if y0 < 0 or y0 + sum(y) != total_stock:
+            raise ValueError(f"candidate ({y0}, {y}) does not allocate {total_stock} units")
     records = []
     for y0, y in candidates:
         prob = build_dqa_sin_problem(
@@ -410,9 +411,6 @@ def dqa_sin_statevector_phi(
     the classical F_sin map: P(1) = sum_v p(v) sin^2(pi/4 + c q_v), then the
     bias-corrected inversion.  No sampling — isolates the systematic errors.
     """
-    from .dqa import DQALayout, anneal_statevector, cost_diagonal
-    from .oracle import sin_oracle_calibration, total_cost_grid
-
     tables = all_store_tables(y, params, model.tail, model.n_levels, n_recourse)
     layout = DQALayout(
         variant="xy", n_stores=model.n_stores, n_levels=model.n_levels,

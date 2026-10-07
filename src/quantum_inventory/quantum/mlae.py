@@ -19,8 +19,9 @@ from dataclasses import dataclass
 import numpy as np
 from qiskit_aer import AerSimulator
 
-from .noise import damped_p, grover_power_circuit
+from .noise import damped_p, grover_power_circuit, trajectory_probabilities
 from .pipeline import PreparedProblem
+from .resources import max_grover_power
 
 
 def mlae_schedule(k_max: int) -> list[int]:
@@ -35,17 +36,6 @@ def mlae_schedule(k_max: int) -> list[int]:
     if sched[-1] != k_max and k_max > 0:
         sched.append(k_max)
     return sched
-
-
-def max_grover_power(lam: float, c: float = 1.0) -> int:
-    """Largest useful power under damping lam: total damping <= c per circuit.
-
-    k_max = max(0, floor((c / lam - 1) / 2)); beyond it the oscillation
-    amplitude e^{-lam(2k+1)} is spent and extra depth buys ~nothing.
-    """
-    if lam <= 0:
-        raise ValueError("lam must be positive; pass an explicit k_max when noiseless")
-    return max(0, int((c / lam - 1.0) / 2.0))
 
 
 MIN_SHOTS_PER_ROUND = 100
@@ -141,8 +131,6 @@ def run_mlae(
     identical counts across seeds on the baseline chain).  lam and floor
     are the CALIBRATED damping constants fed to the likelihood, not fitted.
     """
-    from .noise import trajectory_probabilities
-
     rng = np.random.default_rng(seed)
     sim = AerSimulator(method="statevector")
     counts: list[tuple[int, int, int]] = []

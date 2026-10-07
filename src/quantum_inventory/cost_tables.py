@@ -5,8 +5,7 @@ Both the classical ground truth (Phase 0/1) and every quantum component
 top demand bin is corrected in exactly one place: the entry for bin L-1
 ("L-1 or more units") uses E[cost | demand >= L-1] under the tail
 distribution, NOT cost(demand = L-1).  Getting this wrong biases the optimal
-DC reserve downward and silently corrupts the correlation experiment
-(implementation plan, pitfall 1).
+DC reserve downward and silently corrupts the correlation experiment.
 
 Second-stage per-store cost for store i with first-stage push y_i, demand bin
 b and recourse shipment z:
@@ -69,7 +68,6 @@ def expected_excess(demand_bin: int, on_hand: int, tail: TailDistribution, top_b
 
 def store_cost_table(
     y_i: int,
-    store: int,
     params: CostParams,
     tail: TailDistribution,
     n_levels: int,
@@ -102,12 +100,7 @@ def all_store_tables(
     n_recourse: int,
 ) -> np.ndarray:
     """Stacked per-store tables for a first-stage push vector y, shape (N, L, Z)."""
-    return np.stack(
-        [
-            store_cost_table(int(y_i), i, params, tail, n_levels, n_recourse)
-            for i, y_i in enumerate(y)
-        ]
-    )
+    return np.stack([store_cost_table(int(y_i), params, tail, n_levels, n_recourse) for y_i in y])
 
 
 def first_stage_cost(y0: int, y: tuple[int, ...] | np.ndarray, params: CostParams) -> float:

@@ -72,6 +72,15 @@ def _cv_adjust(q: np.ndarray, c: np.ndarray, mu_c: float) -> tuple[float, float]
     return phi_hat, stderr
 
 
+def _sobol_bins(model: LatentMixtureDemand, n_samples: int, seed: int) -> np.ndarray:
+    """Demand bins from one scrambled Sobol set of power-of-two size."""
+    m = int(n_samples).bit_length() - 1
+    if n_samples < 1 or 2**m != n_samples:
+        raise ValueError(f"RQMC estimator needs a power-of-two n_samples, got {n_samples}")
+    sob = qmc.Sobol(d=1 + model.n_stores, scramble=True, seed=seed)
+    return model.bins_from_uniforms(sob.random_base2(m))
+
+
 def estimate_phi_antithetic(
     model: LatentMixtureDemand,
     tables: np.ndarray,
@@ -131,11 +140,7 @@ def estimate_phi_rqmc(
     ``control_variate=True`` the same-sample beta regression is applied on
     the RQMC points.
     """
-    m = int(n_samples).bit_length() - 1
-    if n_samples < 1 or 2**m != n_samples:
-        raise ValueError(f"RQMC estimator needs a power-of-two n_samples, got {n_samples}")
-    sob = qmc.Sobol(d=1 + model.n_stores, scramble=True, seed=seed)
-    bins = model.bins_from_uniforms(sob.random_base2(m))
+    bins = _sobol_bins(model, n_samples, seed)
     q, _ = scenario_recourse(tables, y0, bins)
     if control_variate:
         c = control_values(tables, bins)
@@ -181,11 +186,7 @@ def estimate_tail_rqmc(
     Same conventions as :func:`estimate_phi_rqmc` (power-of-two n_samples,
     stderr = NaN, RMSE across scramble seeds).
     """
-    m = int(n_samples).bit_length() - 1
-    if n_samples < 1 or 2**m != n_samples:
-        raise ValueError(f"RQMC estimator needs a power-of-two n_samples, got {n_samples}")
-    sob = qmc.Sobol(d=1 + model.n_stores, scramble=True, seed=seed)
-    bins = model.bins_from_uniforms(sob.random_base2(m))
+    bins = _sobol_bins(model, n_samples, seed)
     hits = recourse_cost_dp(tables, y0, bins) >= thresh
     return MCEstimate(phi_hat=float(hits.mean()), stderr=float("nan"), n_samples=n_samples)
 

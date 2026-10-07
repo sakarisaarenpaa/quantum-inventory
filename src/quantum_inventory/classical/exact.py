@@ -24,6 +24,22 @@ def recourse_grid(n_stores: int, n_recourse: int, y0: int) -> np.ndarray:
     return grid[grid.sum(axis=1) <= y0]
 
 
+def _cost_matrix(
+    tables: np.ndarray, y0: int, scenario_bins: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Total second-stage cost of every (scenario, feasible z) pair.
+
+    Returns ``(total, zgrid)`` with ``total[s, c] = sum_i tables[i, bins[s, i],
+    zgrid[c, i]]``, shape (Nscen, Nz).
+    """
+    n_stores, _, n_recourse = tables.shape
+    zgrid = recourse_grid(n_stores, n_recourse, y0)
+    total = np.zeros((scenario_bins.shape[0], zgrid.shape[0]))
+    for i in range(n_stores):
+        total += tables[i][scenario_bins[:, i][:, None], zgrid[None, :, i]]
+    return total, zgrid
+
+
 def scenario_recourse(
     tables: np.ndarray, y0: int, scenario_bins: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -40,12 +56,7 @@ def scenario_recourse(
     (Q, z_star): optimal second-stage cost per scenario, shape (Nscen,),
     and one optimal recourse vector per scenario, shape (Nscen, N).
     """
-    n_stores, _, n_recourse = tables.shape
-    zgrid = recourse_grid(n_stores, n_recourse, y0)
-    # total[s, c] = sum_i tables[i, scenario_bins[s, i], zgrid[c, i]]
-    total = np.zeros((scenario_bins.shape[0], zgrid.shape[0]))
-    for i in range(n_stores):
-        total += tables[i][scenario_bins[:, i][:, None], zgrid[None, :, i]]
+    total, zgrid = _cost_matrix(tables, y0, scenario_bins)
     best = total.argmin(axis=1)
     return total[np.arange(total.shape[0]), best], zgrid[best]
 
@@ -113,12 +124,8 @@ def q_bounds(model: LatentMixtureDemand, tables: np.ndarray, y0: int) -> tuple[f
     These are the per-candidate normalization bounds the QAE oracle needs
     (paper Eq. 30); tighter bounds give better effective precision.
     """
-    n_stores, _, n_recourse = tables.shape
     bins, _ = model.scenarios()
-    zgrid = recourse_grid(n_stores, n_recourse, y0)
-    total = np.zeros((bins.shape[0], zgrid.shape[0]))
-    for i in range(n_stores):
-        total += tables[i][bins[:, i][:, None], zgrid[None, :, i]]
+    total, _ = _cost_matrix(tables, y0, bins)
     return float(total.min()), float(total.max())
 
 

@@ -51,7 +51,6 @@ def binary_store_diagonal(table: np.ndarray) -> np.ndarray:
     the store's block), matching a circuit where the gate is applied to
     [store demand qubits..., store recourse qubits...].
     """
-    n_levels, n_recourse = table.shape
     return table.T.reshape(-1)  # [z, bin] row-major -> index bin + L*z
 
 
