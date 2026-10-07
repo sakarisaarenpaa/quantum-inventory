@@ -1,4 +1,4 @@
-"""Resource model for the full algorithm (plan Phase 5, experiment 3).
+"""Resource model for the full algorithm (used by experiments/06_resources.py).
 
 Closed-form qubit and CX-gate counts for one evaluation of phi_hat(x) with
 the xy (constraint-preserving) variant and IQAE, parameterized by measured
@@ -82,7 +82,7 @@ def grover_applications(eps_rel: float, p: ResourceParams) -> float:
 
 
 # ---- Phase 7: noise-limited amplitude estimation --------------------------
-# Measured constants (see experiments/phase7_noise.py).  Gate-local cx
+# Measured constants (see experiments/10_noise.py).  Gate-local cx
 # depolarizing at rate p2 damps the Grover oscillation exponentially at
 # lam = DEPOL_ALPHA * p2 * cx-per-A-application; CX_PER_A_UNIT_TAIL is the
 # transpiled CX(Q)/2 of the N=3 tail chain in the u/cx basis.

@@ -1,41 +1,34 @@
-"""Phase 5, experiment 2 — state-preparation accounting (Herbert critique).
+"""Gate and qubit costs, measured at small N and extrapolated to 1,000 stores (figure 6).
 
-Measures the transpiled CX/1q-gate cost of the structured correlated loader
-V_xi as stores N and latent states K grow, and compares it against every
-other circuit component at matched size (Dicke prep, one DQA layer, F_sin).
-
-Hypothesis under test: economically interesting correlation structure loads
-in O(N * K) small conditional loaders — LINEAR, not exponential in the
-scenario count L**N — so state preparation does NOT dominate the circuit;
-the annealing layers do.
-
-Writes results/exp2_stateprep_cost.png/.csv.
+Part 1 transpiles the demand loader V_xi for N = 2..8 stores and K = 2, 4, 8
+market states, plus one annealing layer, the Dicke preparation and the F_sin
+oracle, and counts CX gates. It checks that loading correlated demand grows
+linearly in N, never with the L^N scenario count. Part 2 uses the closed-form
+model in quantum/resources.py to extrapolate qubits and CX counts to
+N = 1,000. Writes results/06_gate_counts.csv and
+results/06_resource_extrapolation.csv. Takes a minute or two.
 """
 
 from __future__ import annotations
 
-import csv
 import time
-from pathlib import Path
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 from qiskit import QuantumCircuit, transpile
 from qiskit.circuit.library import StatePreparation
 
+from _common import write_csv
 from quantum_inventory.cost_tables import CostParams, all_store_tables
 from quantum_inventory.demand_model import LatentMixtureDemand, TailDistribution
 from quantum_inventory.quantum.dqa import DQALayout, dicke_amplitudes, dqa_layers_circuit_local
 from quantum_inventory.quantum.oracle import f_sin_circuit, sin_oracle_calibration
+from quantum_inventory.quantum.resources import ResourceParams, estimate
 from quantum_inventory.quantum.state_prep import v_xi
 
-RESULTS = Path(__file__).resolve().parents[1] / "results"
 TAIL = TailDistribution(values=(3, 4, 5, 6), probs=(0.55, 0.25, 0.12, 0.08))
 QUIET = np.array([0.75, 0.20, 0.05, 0.00])
 PROMO = np.array([0.02, 0.08, 0.30, 0.60])
+NS = [3, 10, 50, 100, 500, 1000]
 
 
 def make_model(n_stores: int, n_states: int, rho: float = 0.7) -> LatentMixtureDemand:
@@ -51,8 +44,8 @@ def cx_count(circ) -> tuple[int, int]:
     return int(ops.get("cx", 0)), int(ops.get("u", 0))
 
 
-def main() -> None:
-    RESULTS.mkdir(exist_ok=True)
+def measured_gate_counts() -> None:
+    """Transpiled CX counts of V_xi vs (N, K) and of the other components vs N."""
     rows = []
 
     # ---- V_xi cost vs N and K
@@ -94,50 +87,53 @@ def main() -> None:
 
     # ---- linear-in-N fit per K (per-loader cost grows with log2 K controls)
     vxi = [r for r in rows if r["component"] == "V_xi"]
-    per_loader = {}
     for n_states in (2, 4, 8):
         pts = [r for r in vxi if r["n_states"] == n_states]
         ns = np.array([r["n_stores"] for r in pts])
         cxs = np.array([r["cx"] for r in pts])
         slope, intercept = np.polyfit(ns, cxs, 1)
         resid = np.abs(cxs - (slope * ns + intercept)).max() / cxs.max()
-        per_loader[n_states] = slope / n_states
         print(f"V_xi K={n_states}: CX ~ {slope:.0f}*N (rel resid {resid:.2%}); "
               f"{slope / n_states:.0f} CX per conditional loader")
-    slope = np.mean([per_loader[k] * k for k in per_loader])
+    write_csv("06_gate_counts.csv", rows)
 
-    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.4))
-    for n_states, color in ((2, "tab:blue"), (4, "tab:orange"), (8, "tab:red")):
-        pts = [r for r in vxi if r["n_states"] == n_states]
-        axes[0].plot([r["n_stores"] for r in pts], [r["cx"] for r in pts], "o-",
-                     color=color, label=f"K={n_states}")
-    axes[0].set_xlabel("stores $N$")
-    axes[0].set_ylabel("CX gates")
-    axes[0].set_title(
-        "V_xi loader: linear in $N$ at each $K$ (per-loader cost ~ $\\log_2 K$ "
-        "controls) — never $L^N$"
-    )
-    axes[0].legend()
 
-    comps = ["V_xi", "Dicke_isometry", "F_sin", "DQA_layer"]
-    for comp, color in zip(comps, ["tab:green", "tab:purple", "tab:brown", "tab:gray"],
-                           strict=True):
-        pts = [r for r in rows if r["component"] == comp and r["n_states"] == 4
-               and r["n_stores"] in (2, 3, 4, 6)]
-        axes[1].semilogy([r["n_stores"] for r in pts], [r["cx"] for r in pts], "s-",
-                         color=color, label=comp)
-    axes[1].set_xlabel("stores $N$ (K=4)")
-    axes[1].set_ylabel("CX gates (log)")
-    axes[1].set_title("Per-component cost (one DQA layer shown; T multiplies it)")
-    axes[1].legend(fontsize=8)
-    fig.tight_layout()
-    fig.savefig(RESULTS / "exp2_stateprep_cost.png", dpi=150)
+def extrapolate() -> None:
+    """Closed-form resource model from quantum.resources, N = 3..1000."""
+    rows = []
+    print(f"{'N':>5} {'qubits':>7} {'n_y':>6} {'T_poly':>10} {'M':>6} "
+          f"{'CX/eval poly(full)':>18} {'poly(ring)':>12} {'worst-case':>12}")
+    for n in NS:
+        full = estimate(n, mixer="full")
+        ring = estimate(n, mixer="ring")
+        rows.append({
+            "n_stores": n, "qubits": full.qubits, "n_y": full.n_y, "y0": full.y0,
+            "cx_state_prep": full.cx_state_prep, "cx_per_layer_full": full.cx_per_layer,
+            "cx_per_layer_ring": ring.cx_per_layer, "layers_poly": full.layers_poly,
+            "layers_worst": full.layers_worst, "grover_apps": full.grover_apps,
+            "cx_total_poly_full": full.cx_total_poly,
+            "cx_total_poly_ring": ring.cx_total_poly,
+            "cx_total_worst_full": full.cx_total_worst,
+        })
+        print(f"{n:>5} {full.qubits:>7} {full.n_y:>6} {full.layers_poly:>10.2e} "
+              f"{full.grover_apps:>6.0f} {full.cx_total_poly:>18.2e} "
+              f"{ring.cx_total_poly:>12.2e} {full.cx_total_worst:>12.2e}")
 
-    with open(RESULTS / "exp2_stateprep_cost.csv", "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
-        w.writeheader()
-        w.writerows(rows)
-    print(f"wrote {RESULTS / 'exp2_stateprep_cost.png'}")
+    p = ResourceParams()
+    signal = p.angle_budget * p.phi_per_store / p.q_store_max
+    print(f"\nGrover applications M = {estimate(3).grover_apps:.0f} for 1% relative phi"
+          f" precision — independent of N and |Omega| (F_sin signal constant "
+          f"c*phi/N = {signal:.4f}).")
+    print("Reference: ~7.5e3 logical qubits, T-depth 4.6e7 for the derivative-"
+          "pricing QAE analogue (paper ref [51]).")
+    print("Caveat: T must be budgeted for the largest candidate's "
+          "recourse register (delta is x-dependent).")
+    write_csv("06_resource_extrapolation.csv", rows)
+
+
+def main() -> None:
+    measured_gate_counts()
+    extrapolate()
 
 
 if __name__ == "__main__":

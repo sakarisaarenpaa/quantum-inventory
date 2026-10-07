@@ -107,33 +107,38 @@ which is handy for fast experiments.
 
 ## Running the experiments
 
-Each script writes data and plots to `results/` (not checked in).
-`experiments/make_figures.py` builds the figures in `figures/`.
-Run times are rough and only listed where measured.
+There is one script per figure in `experiments/`, numbered to match it.
+Each one writes a CSV to `results/` (not checked in). The plotting script
+then draws the figures in `figures/` from those CSVs:
 
-| Script | What it shows | Time |
+```bash
+python experiments/09_tail_risk.py        # compute one experiment
+python experiments/plot_figures.py        # draw every figure whose data exists
+python experiments/plot_figures.py 09     # or just one
+```
+
+`figures/README.md` says what each figure shows. Run times are rough and
+only listed where measured.
+
+| Script | What it computes | Time |
 |---|---|---|
-| `phase0_exact_surface.py` | Exact cost surface; best DC reserve vs `rho` | |
-| `phase1_mc_error.py` | Monte Carlo error falls like 1/√M | |
-| `phase2_qae_histograms.py` | Canonical QAE vs Monte Carlo estimate distributions | |
-| `phase2_money_plot.py` | Iterative QAE (1/M) vs Monte Carlo (1/√M) | ~25 min |
-| `phase3_dqa_convergence.py` | How well the annealer converges, and how `Kd` makes it harder | ~20 min |
-| `phase4_end_to_end.py` | Full pipeline and outer-loop argmin | ~30 min |
-| `phase4b_richardson.py` | Removing annealing bias by extrapolation | |
-| `phase5_variance_reduction.py` | Stronger classical baselines vs QAE | |
-| `phase6_tail_risk.py` | Tail probability `P(Q >= t)` | ~40 min |
-| `phase7_noise.py` | How much gate noise the advantage can survive | ~3 h |
-| `exp1_correlation_sweep.py` | Value of holding stock at the DC vs correlation | |
-| `exp2_stateprep_cost.py` | Gate counts for the demand loader vs N and K | |
-| `exp3_resource_extrapolation.py` | Resource table out to N = 1,000 stores | |
-
-Run them as `python experiments/<script>`.
+| `00_exact_surface.py` | Exact cost of every allocation; best DC reserve vs `rho` (no figure) | seconds |
+| `01_pooling_vs_correlation.py` | Value of holding stock at the DC as correlation rises | seconds |
+| `02_qae_vs_mc.py` | Iterative QAE (1/M) vs Monte Carlo (1/√M) | ~25 min |
+| `03_qae_histograms.py` | Canonical QAE vs Monte Carlo estimate distributions | ~25 s |
+| `04_dqa_convergence.py` | How well the annealer converges, and how `Kd` makes it harder | ~20 min |
+| `05_end_to_end.py` | Full pipeline and outer-loop argmin | ~30 min |
+| `06_resources.py` | Gate counts at small N, extrapolated to 1,000 stores | ~9 min |
+| `07_richardson.py` | Removing annealing bias by extrapolation | |
+| `08_variance_reduction.py` | Stronger classical baselines vs QAE | |
+| `09_tail_risk.py` | Tail probability `P(Q >= t)` | ~40 min |
+| `10_noise.py` | How much gate noise the advantage can survive | ~3 h |
 
 ## Results in more detail
 
 ### Expected cost: classical QMC catches up
 
-Plain Monte Carlo is the weakest classical opponent, so phase 5 compares
+Plain Monte Carlo is the weakest classical opponent, so script 08 compares
 QAE against better ones on the same instance, counting one demand sample as
 one oracle call:
 
@@ -183,7 +188,7 @@ trajectories on the full 15-qubit circuit agree (α ≈ 0.7 ± 0.3).
 
 Damping limits how many Grover steps are useful (about 1/(2λ)), which pushes
 the error rate back toward 1/√M. The noise-aware MLAE in `quantum/mlae.py`
-works within that limit. Result: noisy QAE beats the phase-6 QMC baseline at
+works within that limit. Result: noisy QAE beats the QMC baseline from script 09 at
 M = 32,768 only when p₂ is below about 2.4×10⁻⁷.
 
 ## Gotchas we hit
@@ -242,8 +247,8 @@ src/quantum_inventory/
   classical/              exact solver, Monte Carlo, variance reduction
   quantum/                state prep, Hamiltonian, annealer, oracles, QAE, noise, resources
 tests/                    unit tests and brute-force cross-checks
-experiments/              one script per experiment, plus make_figures.py
-figures/                  figures used in the write-up
+experiments/              one script per figure (NN_*.py), plus plot_figures.py
+figures/                  the figures, with a README describing each
 ```
 
 ## Reference

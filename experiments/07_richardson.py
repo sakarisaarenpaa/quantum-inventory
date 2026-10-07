@@ -1,27 +1,18 @@
-"""Phase 4b (v2): remove the x-dependent annealing bias by T-extrapolation.
+"""Removing the annealing bias by extrapolating in annealing time (figure 7).
 
-Phase 4 showed the residual temperature delta grows with the DC reserve y0,
-flattening the estimated objective surface and nearly erasing the argmin
-margin.  Here each candidate on the baseline y0-slice is annealed at
-T = 64, 128, 256 and the T -> infinity value is obtained by fixed-exponent
-Richardson extrapolation on the (128, 256) pair, using the decay exponent
-p = 1.6 measured independently in Phase 3.  The correction costs a constant
-factor (~3x one evaluation) and turns the systematic annealing bias into a
-correctable quantity; the small T-independent F_sin oracle bias remains.
-
-Statevector estimator (no sampling) — the correction targets the systematic
-error; under sampling the same formula applies to IQAE outputs with the
-noise scaled by the extrapolation weights (~2.3x at p=1.6).
-
-Writes results/phase4b_richardson.csv.
+Figure 5 shows the annealer's leftover error grows with the DC reserve y0,
+which flattens the estimated cost curve. Here each candidate on the baseline
+y0 slice is annealed at T = 64, 128 and 256, and the T -> infinity value is
+estimated by Richardson extrapolation with the decay exponent 1.6 measured in
+script 04. Uses the exact statevector, no sampling.
+Writes results/07_richardson.csv. Takes a few minutes.
 """
 
 from __future__ import annotations
 
-import csv
 import time
-from pathlib import Path
 
+from _common import write_csv
 from quantum_inventory.config import load_instance
 from quantum_inventory.cost_tables import first_stage_cost
 from quantum_inventory.quantum.pipeline import (
@@ -31,12 +22,10 @@ from quantum_inventory.quantum.pipeline import (
     richardson_extrapolate,
 )
 
-RESULTS = Path(__file__).resolve().parents[1] / "results"
 T_LADDER = (64, 128, 256)
 
 
 def main() -> None:
-    RESULTS.mkdir(exist_ok=True)
     inst = load_instance("baseline")
     rows = []
     for y0 in range(0, 5):
@@ -65,17 +54,13 @@ def main() -> None:
               f"err {phi_inf - phi_exact:+.4f}; raw T=256 err "
               f"{phis[256] - phi_exact:+.4f}; local p={p_local:.2f})")
 
-    with open(RESULTS / "phase4b_richardson.csv", "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
-        w.writeheader()
-        w.writerows(rows)
+    write_csv("07_richardson.csv", rows)
 
     exact_arg = min(rows, key=lambda r: r["o_exact"])["y0"]
     extr_arg = min(rows, key=lambda r: r["o_extrapolated"])["y0"]
     o_ex = sorted(r["o_extrapolated"] for r in rows)
     print(f"\nexact argmin y0*={exact_arg}, extrapolated argmin y0*={extr_arg}, "
           f"margin {o_ex[1] - o_ex[0]:.3f}")
-    print(f"wrote {RESULTS / 'phase4b_richardson.csv'}")
 
 
 if __name__ == "__main__":

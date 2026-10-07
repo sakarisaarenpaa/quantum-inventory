@@ -1,74 +1,49 @@
-"""Phase 5 deliverable: strengthened classical baselines vs QAE.
+"""Stronger classical baselines against QAE for the expected cost (figure 8).
 
-Same setup as the Phase 2 money plot (baseline instance at the exact optimizer
-x*), but the classical side now fields variance-reduced estimators alongside
-plain MC:
-
-  - antithetic variates (u, 1-u pairs through the inverse-CDF map),
-  - control variates (separable no-recourse cost, exact E[C]),
-  - randomized QMC (scrambled Sobol on the (1+N)-dim uniform cube),
-  - RQMC + control variate combined.
-
-Fair accounting: one demand sample = one oracle call for every series
-(antithetic counts both halves of each pair; the control expectation is
-analytic, so no pilot calls), and every series' RMSE uses the identical
-protocol — N_REPS fully independent replications per sample size (fresh RNG
-stream, or fresh Sobol scrambling for RQMC).
-
-The IQAE series is read from results/phase2_money_plot.csv when present
-(run phase2 first to get real data); otherwise it is regenerated, which needs
-the qiskit extras and ~25 min.  All classical series run on core deps only.
-
-Writes results/phase5_variance_reduction.png and .csv (schema: series,
-oracle_calls, rmse_phi — same as phase2, IQAE rows re-emitted so the CSV is
-self-contained).
+Same setup as script 02, but the classical side adds antithetic variates,
+control variates (the no-recourse cost, whose mean is known exactly),
+randomized quasi-Monte Carlo (scrambled Sobol) and RQMC with the control
+variate. Every series counts one demand sample as one oracle call and uses
+300 independent replications per sample size. The IQAE series is read from
+results/02_qae_vs_mc.csv (or recomputed if missing, ~25 min with qiskit).
+Writes results/08_variance_reduction.csv. The classical part takes minutes.
 """
 
 from __future__ import annotations
 
-import csv
 import time
-from pathlib import Path
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 
+from _common import PHI_EPSILONS, RESULTS, iqae_error_points, read_csv, write_csv
 from quantum_inventory.classical import variance_reduction as vr
 from quantum_inventory.classical.exact import expected_value_function, solve
 from quantum_inventory.classical.monte_carlo import estimate_phi
 from quantum_inventory.config import load_instance
 from quantum_inventory.cost_tables import all_store_tables
 
-RESULTS = Path(__file__).resolve().parents[1] / "results"
 MC_SIZES = [2**k for k in range(6, 16)]
 N_REPS = 300
 SEED0 = 77
 
 
 def load_or_run_iqae() -> list[tuple[float, float]]:
-    """(oracle_calls, rmse_phi) IQAE points — from the phase2 CSV, else rerun."""
-    csv_path = RESULTS / "phase2_money_plot.csv"
-    if csv_path.exists():
-        with open(csv_path, newline="") as fh:
-            rows = [r for r in csv.DictReader(fh) if r["series"] == "iqae"]
+    """(oracle_calls, rmse_phi) IQAE points from script 02's CSV, else rerun."""
+    if (RESULTS / "02_qae_vs_mc.csv").exists():
+        rows = [r for r in read_csv("02_qae_vs_mc.csv") if r["series"] == "iqae"]
         if rows:
-            print(f"IQAE series loaded from {csv_path}")
+            print("IQAE series loaded from results/02_qae_vs_mc.csv")
             return [(float(r["oracle_calls"]), float(r["rmse_phi"])) for r in rows]
-    print("no phase2 CSV found — rerunning IQAE (needs qiskit extras, ~25 min)")
-    from phase2_money_plot import iqae_error_points
+    print("results/02_qae_vs_mc.csv not found; rerunning IQAE (needs qiskit, ~25 min)")
     from quantum_inventory.quantum.pipeline import build_problem
 
     inst = load_instance("baseline")
     x = solve(inst.model, inst.params, inst.total_stock, inst.n_recourse, y_max=3).best
     prob = build_problem(inst.model, inst.params, x.y0, x.y, inst.n_recourse)
-    return [(p["mean_queries"], p["rmse_phi"]) for p in iqae_error_points(prob)]
+    return [(p["mean_queries"], p["rmse_phi"]) for p in iqae_error_points(prob, PHI_EPSILONS)]
 
 
 def main() -> None:
-    RESULTS.mkdir(exist_ok=True)
     inst = load_instance("baseline")
     model = inst.model
     sol = solve(model, inst.params, inst.total_stock, inst.n_recourse, y_max=3)
@@ -108,53 +83,15 @@ def main() -> None:
 
     iqae = load_or_run_iqae()
 
-    # ---- plot
-    fig, ax = plt.subplots(figsize=(7, 5))
-    styles = {
-        "mc": ("o-", "tab:blue", 1.0),
-        "antithetic": ("v-", "tab:cyan", 0.9),
-        "cv": ("^-", "tab:orange", 1.0),
-        "rqmc": ("d-", "tab:red", 1.0),
-        "rqmc_cv": ("*-", "tab:purple", 1.0),
-    }
-    for name, (fmt, color, alpha) in styles.items():
-        ax.loglog(
-            MC_SIZES,
-            [curves[name][m] for m in MC_SIZES],
-            fmt,
-            color=color,
-            alpha=alpha,
-            label=f"{name} (slope {slopes[name]:.2f})",
-        )
-    qx = np.array([p[0] for p in iqae])
-    qy = np.array([p[1] for p in iqae])
-    s_iqae = float(np.polyfit(np.log(qx), np.log(qy), 1)[0])
-    ax.loglog(qx, qy, "s-", color="tab:green", label=f"IQAE (slope {s_iqae:.2f})")
-    grid = np.array([min(MC_SIZES), max(qx.max(), max(MC_SIZES))])
-    anchor_h = curves["mc"][MC_SIZES[0]] * np.sqrt(MC_SIZES[0])
-    ax.loglog(grid, anchor_h / np.sqrt(grid), "--", color="tab:gray", lw=1,
-              label=r"$\propto M^{-1/2}$")
-    anchor_l = qy[0] * qx[0]
-    ax.loglog(grid, anchor_l / grid, ":", color="tab:gray", lw=1, label=r"$\propto M^{-1}$")
-    ax.set_xlabel("oracle calls  (applications of $A$ / demand samples)")
-    ax.set_ylabel(r"RMSE of $\hat\phi(x^*)$")
-    ax.set_title("Variance-reduced classical baselines vs QAE at $x^*$")
-    ax.legend(fontsize=8)
-    fig.tight_layout()
-    fig.savefig(RESULTS / "phase5_variance_reduction.png", dpi=150)
+    rows = [{"series": name, "oracle_calls": m, "rmse_phi": curves[name][m]}
+            for name in estimators for m in MC_SIZES]
+    rows += [{"series": "iqae", "oracle_calls": calls, "rmse_phi": rmse} for calls, rmse in iqae]
+    write_csv("08_variance_reduction.csv", rows)
 
-    with open(RESULTS / "phase5_variance_reduction.csv", "w", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(["series", "oracle_calls", "rmse_phi"])
-        for name in estimators:
-            for m in MC_SIZES:
-                w.writerow([name, m, curves[name][m]])
-        for calls, rmse in iqae:
-            w.writerow(["iqae", calls, rmse])
+    s_iqae = np.polyfit(np.log([q for q, _ in iqae]), np.log([r for _, r in iqae]), 1)[0]
     for name in estimators:
         print(f"{name} slope={slopes[name]:.3f}")
     print(f"iqae slope={s_iqae:.3f}")
-    print(f"wrote {RESULTS / 'phase5_variance_reduction.png'}")
 
 
 if __name__ == "__main__":

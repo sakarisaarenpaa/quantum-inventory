@@ -1,40 +1,22 @@
-"""Phase 5, experiment 1 — the headline economics: pooling vs correlation.
+"""Value of a central DC reserve as store demand becomes correlated (figure 1).
 
-Two demand families with the SAME per-store marginal (so sweeps are not
-confounded by marginal shifts), interpolated by the correlation knob rho:
-
-- tail-heavy: a rare promo state (12% weight) where every store draws from a
-  strongly upshifted pmf — genuine tail dependence, all stores spike together;
-- gaussian-like: two equally likely, moderately shifted states — the same
-  kind of correlation a Gaussian copula would produce.
-
-For each family and cost set we sweep rho and record the exact optimal DC
-reserve y0* and the POOLING PREMIUM (cost of banning the reserve:
-min_{y0=0} o - o*), plotted against the ACHIEVED pairwise correlation.
-
-Expectations (plan Sec. 5, exp 1): premium falls as correlation rises;
-tail-heavy suppresses pooling more at EQUAL correlation ("Gaussian copulas
-understate the pooling collapse", quantified on our own model).
-
-Writes results/exp1_correlation_sweep.png/.csv.
+Two demand families share the same per-store marginal: "tail-heavy" (a rare
+promo state in which every store spikes) and "gaussian-like" (two moderate
+states). For two cost sets, sweeps rho and records the exact optimal reserve
+y0* and the pooling premium (extra cost when the reserve is banned) against
+the achieved pairwise correlation. Writes results/01_pooling_vs_correlation.csv.
+Runs in seconds.
 """
 
 from __future__ import annotations
 
-import csv
-from pathlib import Path
-
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 
+from _common import write_csv
 from quantum_inventory.classical.exact import solve
 from quantum_inventory.cost_tables import CostParams
 from quantum_inventory.demand_model import LatentMixtureDemand, TailDistribution
 
-RESULTS = Path(__file__).resolve().parents[1] / "results"
 TAIL = TailDistribution(values=(3, 4, 5, 6), probs=(0.55, 0.25, 0.12, 0.08))
 MARGINAL = np.array([0.40, 0.26, 0.18, 0.16])
 N_STORES, TOTAL_STOCK, N_RECOURSE, Y_MAX = 3, 6, 4, 3
@@ -67,7 +49,6 @@ COST_SETS = {
 
 
 def main() -> None:
-    RESULTS.mkdir(exist_ok=True)
     rows = []
     for fam, (weights, states) in FAMILIES.items():
         # marginal must match across families and rho (sanity)
@@ -93,39 +74,7 @@ def main() -> None:
                     }
                 )
 
-    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.4))
-    styles = {"tail-heavy": "tab:red", "gaussian-like": "tab:blue"}
-    marks = dict(zip(COST_SETS, ["o", "s"], strict=True))
-    for fam in FAMILIES:
-        for cost_label in COST_SETS:
-            pts = [r for r in rows if r["family"] == fam and r["costs"] == cost_label]
-            corr = [r["correlation"] for r in pts]
-            axes[0].step(
-                corr, [r["y0_star"] for r in pts], where="mid",
-                color=styles[fam], marker=marks[cost_label], ms=4,
-                alpha=0.9 if "lumpy" in cost_label else 0.45,
-                label=f"{fam}, {cost_label}",
-            )
-            axes[1].plot(
-                corr, [r["pooling_premium"] for r in pts],
-                color=styles[fam], marker=marks[cost_label], ms=4,
-                alpha=0.9 if "lumpy" in cost_label else 0.45,
-                label=f"{fam}, {cost_label}",
-            )
-    axes[0].set_xlabel("achieved pairwise correlation")
-    axes[0].set_ylabel("optimal DC reserve $y_0^*$")
-    axes[0].set_title("Risk-pooling collapse (exact solve)")
-    axes[1].set_xlabel("achieved pairwise correlation")
-    axes[1].set_ylabel(r"pooling premium  $\min_{y_0=0} o \;-\; o^*$")
-    axes[1].set_title("Value of the central reserve vs correlation")
-    axes[1].legend(fontsize=7)
-    fig.tight_layout()
-    fig.savefig(RESULTS / "exp1_correlation_sweep.png", dpi=150)
-
-    with open(RESULTS / "exp1_correlation_sweep.csv", "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
-        w.writeheader()
-        w.writerows(rows)
+    write_csv("01_pooling_vs_correlation.csv", rows)
 
     # headline numbers: premium slope per unit correlation, per family
     for cost_label in COST_SETS:
@@ -140,7 +89,6 @@ def main() -> None:
                 f"{pts[-1]['pooling_premium']:.3f} (corr {pts[-1]['correlation']:.3f}); "
                 f"slope {slope:+.3f}/corr; y0* {pts[0]['y0_star']} -> {pts[-1]['y0_star']}"
             )
-    print(f"wrote {RESULTS / 'exp1_correlation_sweep.png'}")
 
 
 if __name__ == "__main__":

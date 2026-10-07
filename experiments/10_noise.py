@@ -1,47 +1,29 @@
-"""Phase 7 deliverable: noise-limited QAE — the fidelity threshold for the tail claim.
+"""How much two-qubit gate noise the tail-risk advantage survives (figure 10).
 
-Phase 6 established the regime where the quantum rate is real: the tail
-probability P(Q >= t), where RQMC's edge collapses while the amplitude stays
-native to QAE.  Everything so far is exact statevector, so the obvious
-reviewer question is open: at what two-qubit gate error rate does that
-advantage survive?  Four parts:
-
-  (A) exact law   — density-matrix simulation of the 6-qubit debug_small tail
-      chain: cx depolarizing at rate p2 damps the Grover oscillation as
-      p(k) = b + (sin^2((2k+1)theta) - b) e^{-lam(2k+1)}, lam linear in p2
-      (fitted exactly, no sampling error).
-  (B) baseline    — statevector noise trajectories on the 15-qubit baseline
-      tail chain (a density matrix at 2^30 elements is infeasible):
-      per-trajectory saved probabilities at a few (p2, k) confirm the law at
-      scale and fix alpha = lam / (p2 * CX per application of A).
-  (C) sweep       — with lam calibrated, the analytic damped likelihood
-      drives depth-capped MLAE error curves over the full (p2, budget) grid:
-      RMSE vs oracle queries, the k_max(lam) cap bending the 1/M rate back to
-      1/sqrt(M) as noise grows, and the frontier p2* where noisy MLAE at
-      M = 32,768 stops beating the measured RQMC anchor from Phase 6.
-  (D) endorsement — full noisy-simulator MLAE runs at one interior p2 must
-      land on the Part-C curve, closing the model -> circuit loop at the
-      estimator level, not just the oscillation level.
-
-Fair accounting as in Phases 2/5/6: one demand sample = one application of A,
-so the MLAE round at power k costs shots * (2k+1).  Writes
-results/phase7_noise.csv (part-tagged rows) and prints the headline p2*.
-Parts B+D cost ~2 h — run nohup-detached; A and C alone finish in minutes.
+(A) Density-matrix simulation of the small debug tail circuit under CX
+depolarizing noise at rate p2, fitting the damped Grover law
+p(k) = b + (sin^2((2k+1) theta) - b) exp(-lam (2k+1)) with lam linear in p2.
+(B) Noisy statevector trajectories on the 15-qubit baseline circuit confirm
+the law at scale and fix alpha = lam / (p2 * CX per application of A).
+(C) The calibrated law drives depth-capped MLAE error curves over a grid of
+p2 and query budgets, giving the threshold p2* below which noisy QAE still
+beats RQMC (from script 09) at M = 32,768.
+(D) Full noisy-simulator MLAE runs at one p2 check the model's predictions.
+Writes results/10_noise.csv. Parts B and D take about 2 hours, so run it
+detached (nohup); A and C alone finish in minutes.
 """
 
 from __future__ import annotations
 
-import csv
 import time
-from pathlib import Path
 
 import numpy as np
 
+from _common import RESULTS, read_csv, write_csv
 from quantum_inventory.classical.exact import select_tail_threshold, solve
 from quantum_inventory.config import load_instance
 from quantum_inventory.cost_tables import all_store_tables
 
-RESULTS = Path(__file__).resolve().parents[1] / "results"
 SEED0 = 707
 TARGET_P = 0.02
 
@@ -65,7 +47,7 @@ FRONTIER_M = 32_768
 D_P2 = 1e-5
 D_SEEDS = 6
 
-# Phase-6 anchors if its CSV is absent (results/ is regenerated, not tracked)
+# RQMC anchors from script 09, used if results/09_tail_risk.csv is absent
 RQMC_FALLBACK = {3: 1.61e-4, 10: 4.93e-4}
 
 
@@ -104,17 +86,15 @@ def cx_per_a_unit(prob) -> float:
 
 
 def rqmc_anchor(n_stores: int) -> float:
-    """Measured Phase-6 RQMC RMSE at FRONTIER_M calls, with fallback."""
-    path = RESULTS / "phase6_tail_risk.csv"
-    if path.exists():
-        with open(path, newline="") as fh:
-            for row in csv.DictReader(fh):
-                if (
-                    row["series"] == "rqmc"
-                    and int(row["n_stores"]) == n_stores
-                    and int(row["oracle_calls"]) == FRONTIER_M
-                ):
-                    return float(row["rmse_p"])
+    """RQMC RMSE at FRONTIER_M calls measured by script 09, with fallback."""
+    if (RESULTS / "09_tail_risk.csv").exists():
+        for row in read_csv("09_tail_risk.csv"):
+            if (
+                row["series"] == "rqmc"
+                and int(row["n_stores"]) == n_stores
+                and int(row["oracle_calls"]) == FRONTIER_M
+            ):
+                return float(row["rmse_p"])
     return RQMC_FALLBACK[n_stores]
 
 
@@ -172,7 +152,6 @@ def rmse_curve(a_true, lam, floor, seed_base, rows, p2, instance="baseline"):
 
 
 def main() -> None:
-    RESULTS.mkdir(exist_ok=True)
     rows: list[dict] = []
     t_start = time.perf_counter()
 
@@ -295,13 +274,8 @@ def main() -> None:
     # ---- CSV
     cols = ["part", "instance", "p2", "k", "k_max", "shots", "queries", "p1",
             "stderr", "lam", "lam_stderr", "floor", "alpha", "rmse_a", "n_reps"]
-    with open(RESULTS / "phase7_noise.csv", "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=cols)
-        w.writeheader()
-        for row in rows:
-            w.writerow(row)
-    print(f"wrote {RESULTS / 'phase7_noise.csv'}  "
-          f"[total {(time.perf_counter() - t_start) / 60:.1f} min]")
+    write_csv("10_noise.csv", rows, cols)
+    print(f"total {(time.perf_counter() - t_start) / 60:.1f} min")
 
 
 if __name__ == "__main__":
